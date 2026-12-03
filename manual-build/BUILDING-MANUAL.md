@@ -1,0 +1,103 @@
+# Manual build pipeline (Gradle-free)
+
+The BitNES binary distributed on Google Play was built with the manual
+pipeline documented here. The sandbox used for the release build blocked
+Java TCP socket communication (including loopback), which makes the Gradle
+daemon unable to run; the steps below reproduce the official build using the
+same compilers and tools Gradle would have invoked.
+
+For the standard build, prefer the official instructions in
+`../imagine/doc/INSTALL-Android`.
+
+## Toolchain
+
+As recorded in `env.sh` (paths are relative to `$HOME`; adjust to your
+machine):
+
+- JDK 21
+- Android SDK: platform android-36, build-tools 36.0.0
+- Android NDK (path in `ANDROID_NDK_PATH`)
+- CMake (the version bundled in `CMakePresets.json` workflows)
+- Standard autotools/gettext used by bundled third-party libraries
+
+## Overview of the steps
+
+1. **Imagine native libraries** — configure and build `imagine/` with its
+   CMake presets for the four Android ABIs (arm64-v8a, armeabi-v7a, x86,
+   x86_64) and install them into an `imagine-sdk/` directory
+   (`include/`, `lib/`, `share/` per ABI). This directory is a build product;
+   it is not part of the source tree.
+2. **EmuFramework** — build `EmuFramework/` with its CMake `android.sh
+   install` flow against the Imagine SDK produced in step 1.
+3. **NES.emu native library** — configure `NES.emu/` with its CMake presets
+   (per-ABI build directories) and build `libmain.so` for each ABI. The
+   framework build also generates the Android staging project under
+   `NES.emu/build/android/` (Gradle project skeleton, manifest template,
+   resource/asset links, `jniLibs/`), which step 5 reuses.
+4. **Java code** — the only Java component is the Imagine V9 Android library,
+   whose sources are in this tree at
+   `imagine/src/base/android/imagine-v9/src/main/java/`. Compile them with
+   `javac` against `android.jar`, together with the Android Support Library
+   artifacts listed below, package them as `imagine-v9.aar`, and convert the
+   classes to `classes.dex` with `d8`.
+   Support Library artifacts (from Google's Maven repository,
+   `https://dl.google.com/dl/android/maven2/`):
+   - `com.android.support:support-compat:28.0.0` (AAR)
+   - `com.android.support:support-annotations:28.0.0`
+   - `com.android.support:versionedparcelable:1.0.0`
+   - `android.arch.lifecycle:runtime:1.1.1`, `android.arch.lifecycle:common:1.1.1`,
+     `android.arch.core:common:1.1.1`
+5. **APK assembly** — run `assemble.sh <package.name> <output.apk>` (in this
+   folder). It:
+   - injects the `package` attribute into the staging project's
+     `AndroidManifest.xml` (normally supplied by AGP's namespace); the
+     staging manifest sets `android:versionName="1.0.0"` and
+     `android:versionCode="10000"` — BitNES uses its own version numbers,
+     independent of the upstream 1.5.85 numbering,
+   - compiles and links resources/assets with `aapt2 compile` / `aapt2 link`
+     (minSdk 24, targetSdk 36 — upstream's minSdk 9 was raised to 24 in
+     BitNES because Google Play requires SDK 24 or higher to use Play's
+     automatic protection (Play App Signing / app integrity); the release
+     scripts pass `--min-sdk-version 24` to `aapt2 link`, and the staging
+     project's `gradle.properties` sets `METADATA_MIN_SDK=24`),
+   - adds `classes.dex` and the four `libmain.so` files,
+   - aligns with `zipalign -P 16` (16 KB page alignment) and signs with
+     `apksigner`.
+6. **Icons** — the launcher/adaptive/TV/OUYA icons in `NES.emu/res/icons/`
+   are generated from `icon-master-512.png` by `make_icons_v2.py`
+   (`make_icons.py` is the earlier cartridge design, kept for reference).
+
+## Signing
+
+`assemble.sh` signs with a **locally generated Android debug keystore**
+(`debug.keystore`, password `android` — the standard debug-key convention).
+The keystore is deliberately *not* included in this repository. Generate
+your own before running the script:
+
+```sh
+keytool -genkeypair -keystore debug.keystore -storepass android \
+  -keypass android -alias androiddebugkey -keyalg RSA -keysize 2048 \
+  -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+```
+
+For a store release, sign with your own private release key instead and
+keep it out of any repository.
+
+## Release artifacts (AAB) and the Pro variant
+
+The Play release uses the same pipeline with two additions:
+
+- **AAB** — resources are linked a second time with
+  `aapt2 link --proto-format`; the resulting module (protobuf manifest,
+  `res/`, `resources.pb`, `assets/`, `dex/classes.dex`, and the four
+  `lib/<abi>/libmain.so`) is zipped and passed to
+  `bundletool build-bundle`, then the `.aab` is signed with the upload
+  key using `jarsigner` (SHA-256). `bundletool validate` and a
+  `build-apks --mode=universal` round-trip were used to verify the
+  distributed bundles.
+- **BitNES Pro** — the supporter edition is built from this same tree:
+  package `app.bitnespro.android`, app name "BitNES Pro" (staging
+  `strings.xml`), and the gold icon set generated by
+  `make_icons_pro.py` from `icon-pro-512.png`. Everything else —
+  code, version (1.0.0 / versionCode 10000), features — is identical
+  to the free edition.

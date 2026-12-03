@@ -1,0 +1,147 @@
+/*  This file is part of Swan.emu.
+
+	Swan.emu is free software: you can redistribute it and/or modify
+	it under the terms of the GNU General Public License as published by
+	the Free Software Foundation, either version 3 of the License, or
+	(at your option) any later version.
+
+	Swan.emu is distributed in the hope that it will be useful,
+	but WITHOUT ANY WARRANTY; without even the implied warranty of
+	MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+	GNU General Public License for more details.
+
+	You should have received a copy of the GNU General Public License
+	along with Swan.emu.  If not, see <http://www.gnu.org/licenses/> */
+
+module;
+#include <mednafen/mednafen.h>
+#include <mednafen/state-driver.h>
+#include <mednafen/hash/md5.h>
+#include <mednafen/video/surface.h>
+using namespace Mednafen; // needed for following includes
+#include <wswan/gfx.h>
+#include <wswan/sound.h>
+#include <wswan/memory.h>
+
+module system;
+
+extern "C++" namespace MDFN_IEN_WSWAN
+{
+	uint32 GetSoundRate();
+}
+
+namespace EmuEx
+{
+
+using namespace MDFN_IEN_WSWAN;
+
+extern "C++" std::string_view EmuSystem::shortSystemName() const { return "WS"; }
+extern "C++" std::string_view EmuSystem::systemName() const { return "WonderSwan"; }
+
+void WsSystem::reset(EmuApp &, ResetMode mode)
+{
+	assume(hasContent());
+	MDFN_DoSimpleCommand(MDFN_MSC_RESET);
+}
+
+FS::FileString WsSystem::stateFilename(int slot, std::string_view name) const
+{
+	return stateFilenameMDFN(*MDFNGameInfo, slot, name, 'a', noMD5InFilenames);
+}
+
+size_t WsSystem::stateSize() { return stateSizeMDFN(); }
+void WsSystem::readState(EmuApp&, std::span<uint8_t> buff) { readStateMDFN(buff); }
+size_t WsSystem::writeState(std::span<uint8_t> buff, SaveStateFlags flags) { return writeStateMDFN(buff, flags); }
+
+void WsSystem::loadBackupMemory(EmuApp &app)
+{
+	if(!eeprom_size && !sram_size)
+		return;
+	log.info("loading sram/eeprom");
+	app.setupStaticBackupMemoryFile(saveFileIO, saveExtMDFN("sav", noMD5InFilenames), eeprom_size + sram_size);
+	if(eeprom_size)
+		saveFileIO.read(wsEEPROM, eeprom_size, 0);
+	if(sram_size)
+		saveFileIO.read(wsSRAM, sram_size, eeprom_size);
+}
+
+void WsSystem::onFlushBackupMemory(EmuApp &app, BackupMemoryDirtyFlags)
+{
+	if(!eeprom_size && !sram_size)
+		return;
+	log.info("saving sram/eeprom");
+	if(eeprom_size)
+		saveFileIO.write(wsEEPROM, eeprom_size, 0);
+	if(sram_size)
+		saveFileIO.write(wsSRAM, sram_size, eeprom_size);
+}
+
+WallClockTimePoint WsSystem::backupMemoryLastWriteTime(const EmuApp &app) const
+{
+	return appContext().fileUriLastWriteTime(savePathMDFN(app, 0, "sav", noMD5InFilenames).c_str());
+}
+
+void WsSystem::closeSystem()
+{
+	mdfnGameInfo.CloseGame();
+	mdfnGameInfo.rotated = MDFN_ROTATE0;
+	saveFileIO = {};
+}
+
+void WsSystem::loadContent(IO &io, EmuSystemCreateParams, OnLoadProgressDelegate)
+{
+	static constexpr size_t maxRomSize = 0x4000000;
+	EmuEx::loadContent(*this, mdfnGameInfo, io, maxRomSize);
+	setupInput(EmuApp::get(appContext()));
+	WSwan_SetPixelFormat(toMDFNSurface(mSurfacePix).format);
+}
+
+bool WsSystem::onVideoRenderFormatChange(EmuVideo &, PixelFormat fmt)
+{
+	mSurfacePix = {{vidBufferPx, fmt}, pixBuff};
+	if(!hasContent())
+		return false;
+	WSwan_SetPixelFormat(toMDFNSurface(mSurfacePix).format);
+	return false;
+}
+
+static uint8_t lcdVTotal() { return WSwan_GfxRead(0x16) + 1; }
+
+FrameRate WsSystem::frameRate() const { return 3072000. / (lcdVTotal() * 256); }
+
+void WsSystem::configAudioRate(FrameRate outputFrameRate, int outputRate)
+{
+	uint32 mixRate = std::round(audioMixRate(outputRate, outputFrameRate));
+	configuredLCDVTotal = lcdVTotal();
+	if(GetSoundRate() == mixRate)
+		return;
+	log.info("set sound mix rate:{}", mixRate);
+	WSwan_SetSoundRate(mixRate);
+}
+
+void WsSystem::runFrame(EmuSystemTaskContext taskCtx, EmuVideo *video, EmuAudio *audio)
+{
+	static constexpr size_t maxAudioFrames = 48000 / AppMeta::minFrameRate;
+	EmuEx::runFrame(*this, mdfnGameInfo, taskCtx, video, mSurfacePix, audio, maxAudioFrames);
+	if(configuredLCDVTotal != lcdVTotal()) [[unlikely]]
+	{
+		onFrameRateChanged();
+	}
+}
+
+Rotation WsSystem::contentRotation() const
+{
+	return isRotated() ? Rotation::RIGHT : Rotation::UP;
+}
+
+}
+
+extern "C++" namespace Mednafen
+{
+
+void MDFND_commitVideoFrame(EmulateSpecStruct *espec)
+{
+	espec->video->startFrameWithFormat(espec->taskCtx, static_cast<EmuEx::WsSystem&>(*espec->sys).mSurfacePix);
+}
+
+}
