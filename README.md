@@ -1,5 +1,10 @@
 # BitEmulator
 
+<p align="center">
+  <img src="manual-build/icon-master-512.png" width="120" alt="BitNES icon">
+  <img src="manual-build/icon-pro-512.png" width="120" alt="BitNES Pro icon">
+</p>
+
 This repository contains the source code for the **BitEmulator** series of
 Android emulators published by **KasuFugu Family**. Each app in the series is
 an independent **fork of one of Robert Broglia's
@@ -21,6 +26,26 @@ as required by their license. The upstream project is a monorepo, so the tree
 also contains the other `.emu` systems unchanged and unmodified; the forks'
 changes are limited to `NES.emu`, `GBC.emu`, `GBA.emu`, and one shared
 EmuFramework menu change described below.
+
+## Get the apps
+
+- **BitNES** (free) — [Google Play](https://play.google.com/store/apps/details?id=app.bitnes.android)
+- **BitNES Pro** — [Google Play](https://play.google.com/store/apps/details?id=app.bitnespro.android) (¥410 / $3.99)
+- **BitGBC / BitGBC Pro** — currently in review on Google Play; links will be added here on release.
+- **BitGBA / BitGBA Pro** — currently in review on Google Play; links will be added here on release.
+- **BitPCE** (PC Engine / TurboGrafx-16) — in development.
+
+## Features
+
+- The free apps are **completely free**: no ads, no in-app purchases, and
+  the full feature set of the upstream apps — save states, fast-forward,
+  cheat codes, and external gamepad support included. Nothing is locked
+  or removed.
+- The **Pro** apps are supporter editions. Their features are **identical**
+  to the free apps; the only difference is the champagne-gold icon.
+  Buying Pro (¥410 / $3.99) is a way to support development.
+- No games or ROMs are included in any of the apps (see
+  [No games included](#no-games-included) below).
 
 ## License
 
@@ -106,6 +131,11 @@ the VBA-M core; no original BIOS file is included.)
 
 # BitEmulator（日本語）
 
+<p align="center">
+  <img src="manual-build/icon-master-512.png" width="120" alt="BitNES icon">
+  <img src="manual-build/icon-pro-512.png" width="120" alt="BitNES Pro icon">
+</p>
+
 このリポジトリは、**KasuFugu Family** が公開しているAndroid向け
 エミュレータのシリーズ **BitEmulator** のソースコードです。シリーズの
 各アプリは、**Robert Broglia氏の [.emu エミュレータ](https://github.com/Rakashazi/emu-ex-plus-alpha)
@@ -125,6 +155,24 @@ EmuFrameworkアプリケーションフレームワークを基盤としてい�
 他の `.emu` システムも無変更のまま含まれています。フォーク側の変更は
 `NES.emu`、`GBC.emu`、`GBA.emu` と、後述するEmuFrameworkのメニューの
 共通変更のみです。
+
+## Google Play で入手
+
+- **BitNES**（無料） — [Google Play](https://play.google.com/store/apps/details?id=app.bitnes.android)
+- **BitNES Pro** — [Google Play](https://play.google.com/store/apps/details?id=app.bitnespro.android)（¥410 / $3.99）
+- **BitGBC / BitGBC Pro** — Google Play で審査中です。公開され次第、ここにリンクを追加します。
+- **BitGBA / BitGBA Pro** — Google Play で審査中です。公開され次第、ここにリンクを追加します。
+- **BitPCE**（PCエンジン） — 開発中です。
+
+## 特徴
+
+- 無料版は**完全無料**です。広告なし、アプリ内課金なしで、上流アプリの
+  全機能（ステートセーブ、早送り、チートコード、外部ゲームパッド対応）
+  をそのまま使えます。機能制限はありません。
+- **Pro** 版は応援版です。機能は無料版と**まったく同じ**で、違いは
+  アイコンがシャンパンゴールドになることだけです（¥410 / $3.99）。
+- どのアプリにもゲームやROMは同梱されていません（下記の
+  「ゲームは同梱されていません」を参照）。
 
 ## ライセンス
 
