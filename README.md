@@ -31,7 +31,8 @@ EmuFramework menu change described below.
 
 - **BitNES** (free) — [Google Play](https://play.google.com/store/apps/details?id=app.bitnes.android)
 - **BitNES Pro** — [Google Play](https://play.google.com/store/apps/details?id=app.bitnespro.android) (¥410 / $3.99)
-- **BitGBC / BitGBC Pro** — currently in review on Google Play; links will be added here on release.
+- **BitGBC** (free) — [Google Play](https://play.google.com/store/apps/details?id=app.bitgbc.android)
+- **BitGBC Pro** — [Google Play](https://play.google.com/store/apps/details?id=app.bitgbcpro.android) (¥410 / $3.99)
 - **BitGBA / BitGBA Pro** — currently in review on Google Play; links will be added here on release.
 - **BitPCE** (PC Engine / TurboGrafx-16) — in development.
 
@@ -160,7 +161,8 @@ EmuFrameworkアプリケーションフレームワークを基盤としてい�
 
 - **BitNES**（無料） — [Google Play](https://play.google.com/store/apps/details?id=app.bitnes.android)
 - **BitNES Pro** — [Google Play](https://play.google.com/store/apps/details?id=app.bitnespro.android)（¥410 / $3.99）
-- **BitGBC / BitGBC Pro** — Google Play で審査中です。公開され次第、ここにリンクを追加します。
+- **BitGBC**（無料） — [Google Play](https://play.google.com/store/apps/details?id=app.bitgbc.android)
+- **BitGBC Pro** — [Google Play](https://play.google.com/store/apps/details?id=app.bitgbcpro.android)（¥410 / $3.99）
 - **BitGBA / BitGBA Pro** — Google Play で審査中です。公開され次第、ここにリンクを追加します。
 - **BitPCE**（PCエンジン） — 開発中です。
 
