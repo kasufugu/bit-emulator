@@ -14,6 +14,7 @@
 	along with EmuFramework.  If not, see <http://www.gnu.org/licenses/> */
 
 #include <emuframework/AudioOptionView.hh>
+#include <emuframework/EmuApp.hh>
 #include <emuframework/EmuAudio.hh>
 #include <emuframework/EmuSystem.hh>
 #include <emuframework/viewUtils.hh>
@@ -178,12 +179,16 @@ AudioOptionView::AudioOptionView(ViewAttachParams attach, EmuAudio& audio_, bool
 void AudioOptionView::loadStockItems()
 {
 	item.emplace_back(&snd);
-	item.emplace_back(&soundDuringFastSlowMode);
 	item.emplace_back(&soundVolume);
+	if(app().showSimpleUI())
+		return;
+	item.emplace_back(&soundDuringFastSlowMode);
 	if(!AppMeta::forcedSoundRate)
 	{
 		item.emplace_back(&audioRate);
 	}
+	if(!app().developerSettings)
+		return;
 	item.emplace_back(&soundBuffers);
 	item.emplace_back(&addSoundBuffersOnUnderrun);
 	if constexpr(Audio::Manager::HAS_SOLO_MIX)
