@@ -38,6 +38,11 @@ public:
 		NameFilterFunc filter, FSPicker::OnSelectPathDelegate, bool singleDir = false);
 	static std::unique_ptr<FilePicker> forMediaCreation(ViewAttachParams, const Input::Event &);
 	static std::unique_ptr<FilePicker> forMediaCreation(ViewAttachParams);
+	void onShow() override;
+
+private:
+	bool showLocationsOnEmptyPath{};
+	bool didShowLocations{};
 };
 
 }
