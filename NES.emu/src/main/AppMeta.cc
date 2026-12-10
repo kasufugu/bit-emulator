@@ -23,7 +23,7 @@ import std;
 namespace EmuEx
 {
 
-const std::string_view AppMeta::creditsViewStr{CREDITS_INFO_STRING "(c) 2011-2026\nRobert Broglia\nwww.explusalpha.com\n\nPortions (c) the\nFCEUX Team\nfceux.com"};
+const std::string_view AppMeta::creditsViewStr{CREDITS_INFO_STRING "(c) 2026\nKasuFugu Family\n\nFork of NES.emu\n(c) 2011-2026\nRobert Broglia\nwww.explusalpha.com\n\nPortions (c) the\nFCEUX Team\nfceux.com"};
 const std::string_view AppMeta::configFilename{"NesEmu.config"};
 const bool AppMeta::hasCheats{true};
 const bool AppMeta::hasPALVideoSystem{true};
