@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+		android:installLocation="auto"
+		android:versionCode="11001" android:versionName="1.1.1">
+	<uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="29" />
+	<uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />
+	<uses-permission android:name="android.permission.BLUETOOTH" />
+	<uses-permission android:name="android.permission.BLUETOOTH_ADMIN" />
+	<uses-feature android:name="android.hardware.bluetooth" android:required="false" />
+	<uses-feature android:name="android.hardware.gamepad" android:required="false" />
+	<uses-permission android:name="android.permission.VIBRATE" />
+	<uses-permission android:name="com.android.launcher.permission.INSTALL_SHORTCUT" />
+	<supports-screens android:largeScreens="true" android:xlargeScreens="true" />
+	<uses-feature android:name="android.hardware.touchscreen" android:required="false" />
+	<uses-feature android:name="android.hardware.type.pc" android:required="false" />
+<application android:label="@string/app_name"  android:icon="@mipmap/icon" android:banner="@drawable/banner" android:isGame="true" android:appCategory="game" android:requestLegacyExternalStorage="true" android:hasFragileUserData="true">
+		<activity android:name="com.imagine.BaseActivity"
+				android:label="@string/app_name"
+				android:theme="@style/AppTheme"
+				android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|screenLayout|fontScale|orientation|uiMode|screenSize|smallestScreenSize"
+				android:launchMode="singleInstance"
+				android:enableOnBackInvokedCallback="false"
+				android:exported="true">
+			<intent-filter>
+				<action android:name="android.intent.action.MAIN" />
+				<category android:name="android.intent.category.LAUNCHER" />
+				<category android:name="android.intent.category.LEANBACK_LAUNCHER" />
+				<category android:name="tv.ouya.intent.category.GAME" />
+			</intent-filter>
+
+			<intent-filter>
+				<action android:name="android.intent.action.VIEW" />
+				<category android:name="android.intent.category.DEFAULT" />
+				<category android:name="android.intent.category.BROWSABLE" />
+				<category android:name="android.intent.category.OPENABLE" />
+				<data android:mimeType="application/zip"/>
+			</intent-filter>
+			<intent-filter>
+				<action android:name="android.intent.action.VIEW" />
+				<category android:name="android.intent.category.DEFAULT" />
+				<category android:name="android.intent.category.BROWSABLE" />
+				<category android:name="android.intent.category.OPENABLE" />
+				<data android:scheme="file" />
+				<data android:scheme="content" />
+				<data android:mimeType="*/*" />
+				<data android:host="*" />
+				<data android:pathPattern=".*\\.rar" />
+				<data android:pathPattern=".*\\.7z" />
+				<data android:pathPattern=".*\\.gba" />
+				<data android:pathPattern=".*\\.mb" />
+			</intent-filter>
+
+		</activity>
+		<meta-data android:name="xperiaplayoptimized_content" android:resource="@drawable/iconbig" />
+		<meta-data android:name="game_icon" android:resource="@drawable/iconbig" />
+	</application>
+</manifest>
