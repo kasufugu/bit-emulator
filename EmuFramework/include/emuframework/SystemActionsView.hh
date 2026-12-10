@@ -36,7 +36,7 @@ public:
 	void reloadStandardItems();
 	int currentTouchPresetId();
 
-	static constexpr int STANDARD_ITEMS = 11;
+	static constexpr int STANDARD_ITEMS = 16;
 	static constexpr int MAX_SYSTEM_ITEMS = 6;
 
 protected:
