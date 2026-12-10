@@ -1119,8 +1119,15 @@ FS::PathString EmuApp::makeNextScreenshotFilename()
 	static constexpr std::string_view subDirName = "screenshots";
 	auto &sys = system();
 	auto userPath = sys.userPath(userScreenshotPath);
-	sys.createContentLocalDirectory(userPath, subDirName);
-	return sys.contentLocalDirectory(userPath, subDirName,
+	try
+	{
+		FS::createDirectoryUriSegments(appContext(), userPath, subDirName, sys.contentName());
+	}
+	catch(...)
+	{
+		log.error("failed to create screenshots directory in:{}", userPath);
+	}
+	return FS::uriString(userPath, subDirName, sys.contentName(),
 		appContext().formatDateAndTimeAsFilename(WallClock::now()).append(".png"));
 }
 
