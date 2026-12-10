@@ -49,6 +49,8 @@ protected:
 	BoolMenuItem backNav;
 	BoolMenuItem systemActionsIsDefaultMenu;
 	BoolMenuItem showBundledGames;
+	BoolMenuItem simpleMenus;
+	BoolMenuItem developerSettings;
 	BoolMenuItem showBluetoothScan;
 	BoolMenuItem showHiddenFiles;
 	DualTextMenuItem maxRecentContent;
