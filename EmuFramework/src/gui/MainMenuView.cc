@@ -232,6 +232,7 @@ MainMenuView::MainMenuView(ViewAttachParams attach, bool customMenu):
 	{
 		reloadItems();
 	}
+	lastVisibilityKey = (app().simpleMenus ? 1 : 0) | (app().developerSettings ? 2 : 0);
 }
 
 static void onScanStatus(EmuApp &app, BluetoothScanState status, int arg)
@@ -291,6 +292,13 @@ static void onScanStatus(EmuApp &app, BluetoothScanState status, int arg)
 void MainMenuView::onShow()
 {
 	TableView::onShow();
+	int visibilityKey = (app().simpleMenus ? 1 : 0) | (app().developerSettings ? 2 : 0);
+	if(visibilityKey != lastVisibilityKey)
+	{
+		lastVisibilityKey = visibilityKey;
+		reloadItems();
+		place();
+	}
 	log.info("refreshing main menu state");
 	recentGames.setActive(app().recentContent.size());
 	systemActions.setActive(system().hasContent());
@@ -320,7 +328,8 @@ void MainMenuView::loadStandardItems()
 			item.emplace_back(&acceptPS3ControllerConnection);
 		item.emplace_back(&bluetoothDisconnect);
 	}
-	item.emplace_back(&benchmark);
+	if(app().developerSettings)
+		item.emplace_back(&benchmark);
 	item.emplace_back(&about);
 	item.emplace_back(&exitApp);
 }
@@ -341,8 +350,8 @@ OptionCategoryView::OptionCategoryView(ViewAttachParams attach):
 		{
 			return msg.visit(overloaded
 			{
-				[&](const ItemsMessage&) -> ItemReply { return AppMeta::hasGooglePlayStoreFeatures ? std::size(subConfig) : std::size(subConfig)-1; },
-				[&](const GetItemMessage& m) -> ItemReply { return &subConfig[m.idx]; },
+				[&](const ItemsMessage&) -> ItemReply { return (AppMeta::hasGooglePlayStoreFeatures ? std::size(subConfig) : std::size(subConfig)-1) - (app().developerSettings ? 0 : 1); },
+				[&](const GetItemMessage& m) -> ItemReply { return &subConfig[m.idx + (app().developerSettings ? 0 : 1)]; },
 			});
 		}
 	},
