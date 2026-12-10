@@ -553,8 +553,6 @@ void VideoOptionView::loadStockItems()
 	item.emplace_back(&aspectRatio);
 	placeVideo.setActive(system().hasContent());
 	item.emplace_back(&placeVideo);
-	if(app().showSimpleUI())
-		return;
 	item.emplace_back(&menuScale);
 	item.emplace_back(&contentRotation);
 	item.emplace_back(&colorLevelsHeading);
@@ -562,7 +560,7 @@ void VideoOptionView::loadStockItems()
 	item.emplace_back(&red);
 	item.emplace_back(&green);
 	item.emplace_back(&blue);
-	if(!app().developerSettings)
+	if(!app().showDeveloperItems())
 		return;
 	item.emplace_back(&advancedHeading);
 	item.emplace_back(&textureBufferMode);
