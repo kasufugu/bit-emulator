@@ -24,7 +24,7 @@ import std;
 namespace EmuEx
 {
 
-const std::string_view AppMeta::creditsViewStr{CREDITS_INFO_STRING "(c) 2011-2026\nRobert Broglia\nwww.explusalpha.com\n\nPortions (c) the\nMednafen Team\nmednafen.github.io"};
+const std::string_view AppMeta::creditsViewStr{CREDITS_INFO_STRING "(c) 2026\nKasuFugu Family\n\nFork of PCE.emu\n(c) 2011-2026\nRobert Broglia\nwww.explusalpha.com\n\nPortions (c) the\nMednafen Team\nmednafen.github.io"};
 const std::string_view AppMeta::configFilename{"PceEmu.config"};
 const bool AppMeta::hasRectangularPixels{true};
 const bool AppMeta::stateSizeChangesAtRuntime{true};
