@@ -550,16 +550,20 @@ void VideoOptionView::loadStockItems()
 	item.emplace_back(&overlayEffect);
 	item.emplace_back(&overlayEffectLevel);
 	item.emplace_back(&contentScale);
-	item.emplace_back(&menuScale);
 	item.emplace_back(&aspectRatio);
-	item.emplace_back(&contentRotation);
 	placeVideo.setActive(system().hasContent());
 	item.emplace_back(&placeVideo);
+	if(app().showSimpleUI())
+		return;
+	item.emplace_back(&menuScale);
+	item.emplace_back(&contentRotation);
 	item.emplace_back(&colorLevelsHeading);
 	item.emplace_back(&brightness);
 	item.emplace_back(&red);
 	item.emplace_back(&green);
 	item.emplace_back(&blue);
+	if(!app().developerSettings)
+		return;
 	item.emplace_back(&advancedHeading);
 	item.emplace_back(&textureBufferMode);
 	if(windowPixelFormatItem.size() > 2)
