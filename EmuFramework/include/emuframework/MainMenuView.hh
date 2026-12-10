@@ -60,6 +60,7 @@ protected:
 	TextMenuItem about;
 	TextMenuItem exitApp;
 	StaticArrayList<MenuItem*, STANDARD_ITEMS + MAX_SYSTEM_ITEMS> item;
+	int lastVisibilityKey{-1};
 };
 
 }
