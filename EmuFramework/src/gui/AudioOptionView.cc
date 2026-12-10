@@ -180,14 +180,12 @@ void AudioOptionView::loadStockItems()
 {
 	item.emplace_back(&snd);
 	item.emplace_back(&soundVolume);
-	if(app().showSimpleUI())
-		return;
 	item.emplace_back(&soundDuringFastSlowMode);
 	if(!AppMeta::forcedSoundRate)
 	{
 		item.emplace_back(&audioRate);
 	}
-	if(!app().developerSettings)
+	if(!app().showDeveloperItems())
 		return;
 	item.emplace_back(&soundBuffers);
 	item.emplace_back(&addSoundBuffersOnUnderrun);
