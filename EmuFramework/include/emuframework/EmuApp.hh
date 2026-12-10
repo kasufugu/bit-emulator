@@ -398,7 +398,8 @@ public:
 	{
 		.defaultValue = -1
 	}> touchPrevAlpha;
-	bool showSimpleUI() const { return simpleMenus && !developerSettings; }
+	bool showSimpleUI() const { return simpleMenus; }
+	bool showDeveloperItems() const { return developerSettings; }
 	ConditionalProperty<Config::Input::BLUETOOTH, bool, CFGKEY_SHOW_BLUETOOTH_SCAN,
 	{
 		.defaultValue = true, .mutableDefault = true
