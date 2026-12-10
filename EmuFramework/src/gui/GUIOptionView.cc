@@ -183,6 +183,24 @@ GUIOptionView::GUIOptionView(ViewAttachParams attach, bool customMenu):
 			app().setShowsBundledGames(item.flipBoolValue(*this));
 		}
 	},
+	simpleMenus
+	{
+		"Simple Menus", attach,
+		app().simpleMenus,
+		[this](BoolMenuItem &item)
+		{
+			app().simpleMenus = item.flipBoolValue(*this);
+		}
+	},
+	developerSettings
+	{
+		"Developer Settings", attach,
+		app().developerSettings,
+		[this](BoolMenuItem &item)
+		{
+			app().developerSettings = item.flipBoolValue(*this);
+		}
+	},
 	showBluetoothScan
 	{
 		"Show Bluetooth Menu Items", attach,
@@ -308,6 +326,8 @@ void GUIOptionView::loadStockItems()
 		item.emplace_back(&backNav);
 	}
 	item.emplace_back(&systemActionsIsDefaultMenu);
+	item.emplace_back(&simpleMenus);
+	item.emplace_back(&developerSettings);
 	item.emplace_back(&fontSize);
 	if(used(setWindowSize))
 	{
