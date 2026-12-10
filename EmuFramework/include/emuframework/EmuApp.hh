@@ -382,6 +382,23 @@ public:
 	{
 		.defaultValue = true
 	}> showsBundledGames;
+	Property<bool, CFGKEY_SIMPLE_MENUS,
+	{
+		.defaultValue = true
+	}> simpleMenus;
+	Property<bool, CFGKEY_DEVELOPER_SETTINGS,
+	{
+		.defaultValue = false
+	}> developerSettings;
+	Property<int16_t, CFGKEY_TOUCH_PREV_SIZE,
+	{
+		.defaultValue = 0
+	}> touchPrevSize;
+	Property<int, CFGKEY_TOUCH_PREV_ALPHA,
+	{
+		.defaultValue = -1
+	}> touchPrevAlpha;
+	bool showSimpleUI() const { return simpleMenus && !developerSettings; }
 	ConditionalProperty<Config::Input::BLUETOOTH, bool, CFGKEY_SHOW_BLUETOOTH_SCAN,
 	{
 		.defaultValue = true, .mutableDefault = true
