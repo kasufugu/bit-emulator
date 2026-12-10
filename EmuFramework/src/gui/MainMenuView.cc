@@ -328,7 +328,7 @@ void MainMenuView::loadStandardItems()
 			item.emplace_back(&acceptPS3ControllerConnection);
 		item.emplace_back(&bluetoothDisconnect);
 	}
-	if(app().developerSettings)
+	if(!app().showSimpleUI())
 		item.emplace_back(&benchmark);
 	item.emplace_back(&about);
 	item.emplace_back(&exitApp);
@@ -350,8 +350,8 @@ OptionCategoryView::OptionCategoryView(ViewAttachParams attach):
 		{
 			return msg.visit(overloaded
 			{
-				[&](const ItemsMessage&) -> ItemReply { return (AppMeta::hasGooglePlayStoreFeatures ? std::size(subConfig) : std::size(subConfig)-1) - (app().developerSettings ? 0 : 1); },
-				[&](const GetItemMessage& m) -> ItemReply { return &subConfig[m.idx + (app().developerSettings ? 0 : 1)]; },
+				[&](const ItemsMessage&) -> ItemReply { return (AppMeta::hasGooglePlayStoreFeatures ? std::size(subConfig) : std::size(subConfig)-1) - (!app().showSimpleUI() ? 0 : 1); },
+				[&](const GetItemMessage& m) -> ItemReply { return &subConfig[m.idx + (!app().showSimpleUI() ? 0 : 1)]; },
 			});
 		}
 	},
