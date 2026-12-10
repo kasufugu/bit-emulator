@@ -78,12 +78,26 @@ std::unique_ptr<FilePicker> FilePicker::forBenchmarking(ViewAttachParams attach,
 	return picker;
 }
 
+void FilePicker::onShow()
+{
+	if(showLocationsOnEmptyPath && !didShowLocations && path().empty())
+	{
+		// No folder is set (e.g. first run): don't leave the user on a blank
+		// "No folder is set" screen, open the location chooser right away.
+		// Only once per picker instance so backing out of the chooser
+		// doesn't trap the user in a loop.
+		didShowLocations = true;
+		pushFileLocationsView(appContext().defaultInputEvent());
+	}
+}
+
 std::unique_ptr<FilePicker> FilePicker::forLoading(ViewAttachParams attach, const Input::Event &e,
 	bool singleDir, EmuSystemCreateParams params)
 {
 	auto &app = EmuApp::get(attach.appContext());
 	auto mode = singleDir ? FSPicker::Mode::FILE_IN_DIR : FSPicker::Mode::FILE;
 	auto picker = std::make_unique<FilePicker>(attach, app, mode, AppMeta::defaultFsFilter, e);
+	picker->showLocationsOnEmptyPath = true;
 	picker->setPath(app.contentSearchPath, e);
 	picker->setOnChangePath(
 		[&app](FSPicker &picker, const Input::Event &)
