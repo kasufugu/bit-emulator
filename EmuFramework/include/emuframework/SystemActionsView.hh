@@ -33,6 +33,8 @@ public:
 	SystemActionsView(ViewAttachParams attach, bool customMenu = false);
 	void onShow() override;
 	void loadStandardItems();
+	void reloadStandardItems();
+	int currentTouchPresetId();
 
 	static constexpr int STANDARD_ITEMS = 11;
 	static constexpr int MAX_SYSTEM_ITEMS = 6;
@@ -49,7 +51,17 @@ protected:
 	TextMenuItem screenshot;
 	TextMenuItem resetSessionOptions;
 	TextMenuItem close;
+	TextHeadingMenuItem quickHeading;
+	TextMenuItem quickOverlayItem[4];
+	MultiChoiceMenuItem quickOverlay;
+	TextMenuItem quickRewindItem[3];
+	MultiChoiceMenuItem quickRewind;
+	TextMenuItem quickTouchControls;
+	TextMenuItem quickTouchPresetItem[6];
+	MultiChoiceMenuItem quickTouchPreset;
 	StaticArrayList<MenuItem*, STANDARD_ITEMS + MAX_SYSTEM_ITEMS> item;
+	int lastVisibilityKey{-1};
+	int standardItemsStart{-1};
 };
 
 }
