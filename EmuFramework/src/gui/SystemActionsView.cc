@@ -364,29 +364,30 @@ void SystemActionsView::loadStandardItems()
 		item.emplace_back(&cheats);
 	}
 	item.emplace_back(&reset);
-	if(app().showSimpleUI())
+	if(!app().showSimpleUI())
 	{
-		item.emplace_back(&stateSlot);
-		item.emplace_back(&revertAutosave);
-		item.emplace_back(&quickHeading);
-		item.emplace_back(&quickOverlay);
-		item.emplace_back(&quickRewind);
-		quickTouchPreset.setSelected(MenuId{currentTouchPresetId()}, *this);
-		item.emplace_back(&quickTouchPreset);
-		item.emplace_back(&quickTouchControls);
-		item.emplace_back(&screenshot);
-		item.emplace_back(&close);
-		return;
+		item.emplace_back(&autosaveSlot);
 	}
-	item.emplace_back(&autosaveSlot);
-	item.emplace_back(&revertAutosave);
-	item.emplace_back(&autosaveNow);
 	item.emplace_back(&stateSlot);
-	item.emplace_back(&inputOverrides);
+	item.emplace_back(&revertAutosave);
+	if(!app().showSimpleUI())
+	{
+		item.emplace_back(&autosaveNow);
+		item.emplace_back(&inputOverrides);
+	}
 	if(used(addLauncherIcon))
 		item.emplace_back(&addLauncherIcon);
+	item.emplace_back(&quickHeading);
+	item.emplace_back(&quickOverlay);
+	item.emplace_back(&quickRewind);
+	quickTouchPreset.setSelected(MenuId{currentTouchPresetId()}, *this);
+	item.emplace_back(&quickTouchPreset);
+	item.emplace_back(&quickTouchControls);
 	item.emplace_back(&screenshot);
-	item.emplace_back(&resetSessionOptions);
+	if(!app().showSimpleUI())
+	{
+		item.emplace_back(&resetSessionOptions);
+	}
 	item.emplace_back(&close);
 }
 
