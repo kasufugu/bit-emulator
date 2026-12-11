@@ -18,7 +18,13 @@
 #include <emuframework/EmuSystem.hh>
 #include <emuframework/EmuAppHelper.hh>
 #ifndef IG_USE_MODULE_IMAGINE
+#include <imagine/base/CustomEvent.hh>
+#include <imagine/gfx/Quads.hh>
+#include <imagine/gfx/Texture.hh>
 #include <imagine/gui/FSPicker.hh>
+#include <deque>
+#include <string>
+#include <unordered_map>
 #endif
 
 namespace EmuEx
@@ -39,10 +45,38 @@ public:
 	static std::unique_ptr<FilePicker> forMediaCreation(ViewAttachParams, const Input::Event &);
 	static std::unique_ptr<FilePicker> forMediaCreation(ViewAttachParams);
 	void onShow() override;
+	void prepareDraw() override;
+	void draw(Gfx::RendererCommands &__restrict__, ViewDrawParams = {}) const override;
 
 private:
+	// Game-list thumbnails are only decoded for rows currently on screen,
+	// a few per frame, and kept in a small capped cache (negative results
+	// included) so folders with hundreds of ROMs stay light. Textures live
+	// as long as the picker does and are never released on hide, matching
+	// the state-slot thumbnails.
+	struct ThumbCacheEntry
+	{
+		Gfx::Texture tex{};
+	};
+	static constexpr size_t maxCachedThumbs = 48;
+	static constexpr int maxThumbLoadsPerFrame = 4;
+
 	bool showLocationsOnEmptyPath{};
 	bool didShowLocations{};
+	bool showThumbnails{};
+	const View *fileTablePtr{};
+	std::unordered_map<std::string, ThumbCacheEntry> thumbCache{};
+	std::deque<std::string> thumbCacheOrder{};
+	Gfx::ITexQuads thumbQuad{};
+	// prepareDraw() only runs on show/resume, not per frame, and the
+	// directory listing finishes asynchronously after that, so draw()
+	// asks for thumbnail loads through this event (main thread) whenever
+	// visible rows aren't cached yet.
+	CustomEvent thumbLoadEvent;
+
+	bool showingFileTable() const;
+	std::pair<int, int> visibleRowRange() const;
+	void loadVisibleThumbnails();
 };
 
 }
