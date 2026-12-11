@@ -111,6 +111,13 @@ void EmuApp::saveConfigFile(FileIO &io)
 	inputManager.writeSavedInputDevices(appContext(), io);
 	writeOptionValueIfNotDefault(io, showFrameTimingStats);
 	writeOptionValueIfNotDefault(io, lowLatencyVideo);
+	writeOptionValueIfNotDefault(io, touchPrevSize);
+	writeOptionValueIfNotDefault(io, touchPrevAlpha);
+	writeOptionValueIfNotDefault(io, touchPresetState);
+	writeOptionValueIfNotDefault(io, menuDetail);
+	// keep legacy Simple Menus / Developer Settings keys in sync for downgrades
+	writeOptionValue(io, CFGKEY_SIMPLE_MENUS, menuDetail == MenuDetail::Simple);
+	writeOptionValue(io, CFGKEY_DEVELOPER_SETTINGS, menuDetail == MenuDetail::Advanced);
 }
 
 EmuApp::ConfigParams EmuApp::loadConfigFile(ApplicationContext ctx)
@@ -145,6 +152,10 @@ EmuApp::ConfigParams EmuApp::loadConfigFile(ApplicationContext ctx)
 	#endif
 	ConfigParams appConfig{};
 	Gfx::DrawableConfig pendingWindowDrawableConf{};
+	bool hasMenuDetail{};
+	bool hasLegacyMenuSwitches{};
+	bool legacySimpleMenus{true};
+	bool legacyDeveloperSettings{};
 	readConfigKeys(FileUtils::bufferFromPath(configFilePath, {.test = true}),
 		[&](auto key, auto &io) -> bool
 		{
@@ -236,9 +247,28 @@ EmuApp::ConfigParams EmuApp::loadConfigFile(ApplicationContext ctx)
 				case CFGKEY_INPUT_DEVICE_CONFIGS: return inputManager.readSavedInputDevices(io);
 				case CFGKEY_SHOW_FRAME_TIMING_STATS: return readOptionValue(io, showFrameTimingStats);
 				case CFGKEY_LOW_LATENCY_VIDEO: return readOptionValue(io, lowLatencyVideo);
+				case CFGKEY_TOUCH_PREV_SIZE: return readOptionValue(io, touchPrevSize);
+				case CFGKEY_TOUCH_PREV_ALPHA: return readOptionValue(io, touchPrevAlpha);
+				case CFGKEY_TOUCH_PRESET_STATE: return readOptionValue(io, touchPresetState);
+				case CFGKEY_MENU_DETAIL:
+					hasMenuDetail = readOptionValue(io, menuDetail);
+					return hasMenuDetail;
+				case CFGKEY_SIMPLE_MENUS:
+					hasLegacyMenuSwitches = true;
+					return readOptionValue(io, legacySimpleMenus);
+				case CFGKEY_DEVELOPER_SETTINGS:
+					hasLegacyMenuSwitches = true;
+					return readOptionValue(io, legacyDeveloperSettings);
 			}
 			return false;
 		});
+
+	// migrate legacy Simple Menus / Developer Settings switches to Menu Detail
+	if(!hasMenuDetail && hasLegacyMenuSwitches)
+	{
+		menuDetail = legacyDeveloperSettings ? MenuDetail::Advanced
+			: legacySimpleMenus ? MenuDetail::Simple : MenuDetail::Normal;
+	}
 
 	// apply any pending read options
 	if(pendingWindowDrawableConf)
