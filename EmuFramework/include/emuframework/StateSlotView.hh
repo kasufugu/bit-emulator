@@ -16,9 +16,12 @@
 	along with EmuFramework.  If not, see <http://www.gnu.org/licenses/> */
 
 #include <emuframework/EmuAppHelper.hh>
+#include <emuframework/ThumbnailMenuItem.hh>
 #ifdef IG_USE_MODULES
 import imagine;
 #else
+#include <imagine/gfx/Quads.hh>
+#include <imagine/gfx/Texture.hh>
 #include <imagine/gui/TableView.hh>
 #include <imagine/gui/MenuItem.hh>
 #endif
@@ -27,6 +30,8 @@ namespace EmuEx
 {
 
 using namespace IG;
+
+using StateSlotMenuItem = ThumbnailMenuItem;
 
 class StateSlotView : public TableView, public EmuAppHelper
 {
@@ -39,11 +44,11 @@ private:
 	TextMenuItem load;
 	TextMenuItem save;
 	TextHeadingMenuItem slotHeading;
-	TextMenuItem stateSlot[stateSlots];
+	StateSlotMenuItem stateSlot[stateSlots];
 	std::array<MenuItem*, 13> menuItems;
 
-	void refreshSlot(int slot);
-	void refreshSlots();
+	void refreshSlot(int slot, bool loadThumb);
+	void refreshSlots(bool loadThumbs);
 	void doSaveState();
 };
 
