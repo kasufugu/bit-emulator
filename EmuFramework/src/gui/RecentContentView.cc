@@ -15,6 +15,7 @@
 
 #include "RecentContentView.hh"
 #include <emuframework/EmuApp.hh>
+#include <emuframework/StateThumbnail.hh>
 import imagine;
 
 namespace EmuEx
@@ -54,7 +55,7 @@ RecentContentView::RecentContentView(ViewAttachParams attach, RecentContent &rec
 	recentItems.reserve(recentContent_.size());
 	for(auto &entry : recentContent_)
 	{
-		recentItems.emplace_back(entry.name, attach,
+		auto &item = recentItems.emplace_back(entry.name, attach,
 			[this, &entry](const Input::Event &e)
 			{
 				app().createSystemWithMedia({}, entry.path, appContext().fileUriDisplayName(entry.path), e, {}, attachParams(),
@@ -63,6 +64,9 @@ RecentContentView::RecentContentView(ViewAttachParams attach, RecentContent &rec
 						app().launchSystem(e);
 					});
 			});
+		// the recent list is capped at 20 entries, so loading the small
+		// thumbnails up front is cheap; missing ones stay text-only
+		item.setThumbnail(loadStateThumbnail(renderer(), appContext(), contentThumbnailPath(entry.path)));
 	}
 	clear.setActive(recentContent_.size());
 }
