@@ -15,6 +15,7 @@
 
 #include <emuframework/FilePicker.hh>
 #include <emuframework/EmuApp.hh>
+#include <emuframework/StateThumbnail.hh>
 import imagine;
 
 namespace EmuEx
@@ -48,8 +49,17 @@ FilePicker::FilePicker(ViewAttachParams attach, EmuApp &app,
 				return false;
 		}},
 		mode
-	}
+	},
+	thumbQuad{attach.rendererTask, {.size = 1}},
+	thumbLoadEvent{{.debugLabel = "FilePicker::thumbLoadEvent", .eventLoop = EventLoop::forThread()}, {}}
 {
+	fileTablePtr = &fileTableView();
+	thumbQuad.write(0, {.bounds = WRect{{}, {1, 1}}.as<int16_t>()});
+	thumbLoadEvent.setCallback([this]()
+	{
+		loadVisibleThumbnails();
+		postDraw();
+	});
 	if(app.showHiddenFilesInPicker)
 		setShowHiddenFiles(true);
 }
@@ -91,6 +101,122 @@ void FilePicker::onShow()
 	}
 }
 
+bool FilePicker::showingFileTable() const
+{
+	return &controller.top() == fileTablePtr;
+}
+
+std::pair<int, int> FilePicker::visibleRowRange() const
+{
+	// mirrors the row math in TableView::draw
+	auto &table = const_cast<FilePicker*>(this)->fileTableView();
+	int rowH = table.cellSize().y;
+	int cells = int(dir.size());
+	if(rowH <= 0 || !cells)
+		return {};
+	int start = std::min(table.scrollOffset() / rowH, cells);
+	int visible = (table.displayRect().ySize() + rowH - 1) / rowH + 1;
+	int end = std::clamp(start + visible, 0, cells);
+	return {std::max(start, 0), end};
+}
+
+void FilePicker::loadVisibleThumbnails()
+{
+	if(!showThumbnails || dirListThread.isWorking() || !showingFileTable())
+		return;
+	auto [start, end] = visibleRowRange();
+	int loads = 0;
+	for(int i = start; i < end; i++)
+	{
+		auto &entry = dir[i];
+		if(entry.isDir() || thumbCache.contains(entry.path))
+			continue;
+		if(loads >= maxThumbLoadsPerFrame)
+		{
+			thumbLoadEvent.notify(); // keep loading a few more next cycle
+			break;
+		}
+		loads++;
+		// missing/invalid thumbnails cache as empty textures so unplayed
+		// ROMs aren't stat'ed again on every scroll
+		thumbCache.emplace(entry.path, ThumbCacheEntry{
+			loadStateThumbnail(renderer(), appContext(), contentThumbnailPath(entry.path))});
+		thumbCacheOrder.push_back(entry.path);
+		while(thumbCache.size() > maxCachedThumbs)
+		{
+			thumbCache.erase(thumbCacheOrder.front());
+			thumbCacheOrder.pop_front();
+		}
+	}
+}
+
+void FilePicker::prepareDraw()
+{
+	FSPicker::prepareDraw();
+	loadVisibleThumbnails();
+}
+
+void FilePicker::draw(Gfx::RendererCommands &__restrict__ cmds, ViewDrawParams p) const
+{
+	FSPicker::draw(cmds, p);
+	if(!showThumbnails || dirListThread.isWorking() || !showingFileTable() || dir.empty())
+		return;
+	auto &table = const_cast<FilePicker*>(this)->fileTableView();
+	int rowH = table.cellSize().y;
+	if(rowH <= 0)
+		return;
+	auto [start, end] = visibleRowRange();
+	// FSPicker's rows are plain TextMenuItems (imagine side), so thumbnails
+	// are overlaid at the right edge of each row instead of shifting text
+	auto visibleRect = table.viewRect() + WindowRect{{}, {0, table.displayRect().y2 - table.viewRect().y2}};
+	cmds.setClipRect(renderer().makeClipRect(window(), visibleRect));
+	cmds.setClipTest(true);
+	auto &basicEffect = cmds.basicEffect();
+	cmds.setColor(Gfx::ColorName::WHITE);
+	cmds.setVertexArray(thumbQuad);
+	int xIndent = manager().tableXIndentPx;
+	int y = table.viewRect().yPos(LT2DO) - table.scrollOffset() % rowH;
+	// rows above the first visible one only affect the y start
+	y -= (table.scrollOffset() / rowH - start) * rowH;
+	bool hasUncachedRows = false;
+	for(int i = start; i < end; i++, y += rowH)
+	{
+		auto &entry = dir[i];
+		if(entry.isDir())
+			continue;
+		auto it = thumbCache.find(entry.path);
+		if(it == thumbCache.end())
+		{
+			hasUncachedRows = true;
+			continue;
+		}
+		if(!it->second.tex)
+			continue;
+		auto texSize = it->second.tex.size(0);
+		if(texSize.x <= 0 || texSize.y <= 0)
+			continue;
+		int pad = std::max(2, rowH / 12);
+		int dispH = rowH - pad * 2;
+		int dispW = texSize.x * dispH / texSize.y;
+		int maxW = rowH * 3 / 2;
+		if(dispW > maxW)
+		{
+			dispW = maxW;
+			dispH = texSize.y * dispW / texSize.x;
+		}
+		// WRect's two-point constructor takes corners, not pos+size,
+		// so build the rect with makeWindowRectRel like TableView does
+		auto rect = makeWindowRectRel(
+			{table.viewRect().x2 - xIndent - dispW, y + (rowH - dispH) / 2}, {dispW, dispH});
+		basicEffect.setModelView(cmds, Gfx::Mat4::makeTranslateScale(rect));
+		basicEffect.drawSprite(cmds, 0, it->second.tex);
+	}
+	basicEffect.setModelView(cmds, Gfx::Mat4::ident());
+	cmds.setClipTest(false);
+	if(hasUncachedRows)
+		const_cast<FilePicker*>(this)->thumbLoadEvent.notify();
+}
+
 std::unique_ptr<FilePicker> FilePicker::forLoading(ViewAttachParams attach, const Input::Event &e,
 	bool singleDir, EmuSystemCreateParams params)
 {
@@ -98,6 +224,7 @@ std::unique_ptr<FilePicker> FilePicker::forLoading(ViewAttachParams attach, cons
 	auto mode = singleDir ? FSPicker::Mode::FILE_IN_DIR : FSPicker::Mode::FILE;
 	auto picker = std::make_unique<FilePicker>(attach, app, mode, AppMeta::defaultFsFilter, e);
 	picker->showLocationsOnEmptyPath = true;
+	picker->showThumbnails = true;
 	picker->setPath(app.contentSearchPath, e);
 	picker->setOnChangePath(
 		[&app](FSPicker &picker, const Input::Event &)
