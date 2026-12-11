@@ -15,6 +15,7 @@
 
 #include <emuframework/EmuVideo.hh>
 #include <emuframework/EmuApp.hh>
+#include <emuframework/StateThumbnail.hh>
 import imagine;
 
 namespace EmuEx
@@ -161,6 +162,8 @@ void EmuVideo::finishFrame(EmuSystemTaskContext taskCtx, PixmapView pix)
 
 void EmuVideo::clear()
 {
+	thumbnailPath.clear(); // don't let a pending capture land on the next content
+	contentThumbnailPath.clear();
 	if(!vidImg)
 		return;
 	vidImg.clear();
@@ -168,12 +171,47 @@ void EmuVideo::clear()
 
 void EmuVideo::takeGameScreenshot()
 {
+	screenshotWanted = true;
 	screenshotNextFrame = true;
+}
+
+void EmuVideo::captureStateThumbnail(FS::PathString path)
+{
+	thumbnailPath = std::move(path);
+	screenshotNextFrame = true;
+}
+
+void EmuVideo::captureContentThumbnail(FS::PathString path)
+{
+	contentThumbnailPath = std::move(path);
+	screenshotNextFrame = true;
+}
+
+void EmuVideo::cancelPendingContentThumbnail()
+{
+	contentThumbnailPath.clear();
+	if(thumbnailPath.empty() && !screenshotWanted)
+		screenshotNextFrame = false;
 }
 
 void EmuVideo::doScreenshot(EmuSystemTaskContext taskCtx, PixmapView pix)
 {
 	screenshotNextFrame = false;
+	if(!thumbnailPath.empty())
+	{
+		writeStateThumbnail(appContext(), pix, thumbnailPath);
+		thumbnailPath.clear();
+	}
+	if(!contentThumbnailPath.empty())
+	{
+		// failure (e.g. read-only ROM folder) is silent by design:
+		// the list views just fall back to text-only for this game
+		writeStateThumbnail(appContext(), pix, contentThumbnailPath);
+		contentThumbnailPath.clear();
+	}
+	if(!screenshotWanted)
+		return;
+	screenshotWanted = false;
 	auto success = app().writeScreenshot(pix, app().makeNextScreenshotFilename());
 	if(taskCtx)
 	{
