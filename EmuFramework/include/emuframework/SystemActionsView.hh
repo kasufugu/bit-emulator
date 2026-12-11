@@ -36,7 +36,7 @@ public:
 	void reloadStandardItems();
 	int currentTouchPresetId();
 
-	static constexpr int STANDARD_ITEMS = 16;
+	static constexpr int STANDARD_ITEMS = 20;
 	static constexpr int MAX_SYSTEM_ITEMS = 6;
 
 protected:
@@ -54,6 +54,14 @@ protected:
 	TextHeadingMenuItem quickHeading;
 	TextMenuItem quickOverlayItem[4];
 	MultiChoiceMenuItem quickOverlay;
+	StaticArrayList<TextMenuItem, 4> quickAspectItem;
+	MultiChoiceMenuItem quickAspect;
+	TextMenuItem quickOrientationItem[5];
+	MultiChoiceMenuItem quickOrientation;
+	TextMenuItem quickVolumeItem[5];
+	MultiChoiceMenuItem quickVolume;
+	TextMenuItem quickFastSpeedItem[5];
+	MultiChoiceMenuItem quickFastSpeed;
 	TextMenuItem quickRewindItem[3];
 	MultiChoiceMenuItem quickRewind;
 	TextMenuItem quickTouchControls;
