@@ -810,6 +810,7 @@ TouchConfigView::TouchConfigView(ViewAttachParams attach, VController &vCtrl):
 					{
 						int scaledIntVal = val * 100.0;
 						vController.setButtonSize(scaledIntVal);
+						app().saveCustomTouchPreset(vController.buttonSize(), vController.buttonAlpha());
 						size.setSelected(MenuId{scaledIntVal}, *this);
 						dismissPrevious();
 						return true;
@@ -829,7 +830,11 @@ TouchConfigView::TouchConfigView(ViewAttachParams attach, VController &vCtrl):
 				t.resetString(std::format("{:g}mm", vController.buttonSize() / 100.));
 				return true;
 			},
-			.defaultItemOnSelect = [this](TextMenuItem &item){ vController.setButtonSize(item.id); }
+			.defaultItemOnSelect = [this](TextMenuItem &item)
+			{
+				vController.setButtonSize(item.id);
+				app().saveCustomTouchPreset(vController.buttonSize(), vController.buttonAlpha());
+			}
 		},
 	},
 	vibrate
@@ -874,7 +879,11 @@ TouchConfigView::TouchConfigView(ViewAttachParams attach, VController &vCtrl):
 		MenuId{vController.buttonAlpha()},
 		alphaItem,
 		{
-			.defaultItemOnSelect = [this](TextMenuItem &item){ vController.setButtonAlpha(item.id); }
+			.defaultItemOnSelect = [this](TextMenuItem &item)
+			{
+				vController.setButtonAlpha(item.id);
+				app().saveCustomTouchPreset(vController.buttonSize(), vController.buttonAlpha());
+			}
 		},
 	},
 	btnPlace
