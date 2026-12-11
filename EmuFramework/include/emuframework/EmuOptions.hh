@@ -93,7 +93,14 @@ enum ConfigKey { CFGKEY_SOUND = 0, CFGKEY_TOUCH_CONTROL_DISPLAY = 1,
 	CFGKEY_SHOW_FRAME_TIMING_STATS = 122, CFGKEY_OUTPUT_FRAME_RATE_MODE = 123,
 	CFGKEY_SAVE_STATE_SLOT = 124, CFGKEY_SIMPLE_MENUS = 125, CFGKEY_DEVELOPER_SETTINGS = 126,
 	CFGKEY_TOUCH_PREV_SIZE = 127, CFGKEY_TOUCH_PREV_ALPHA = 128,
+	CFGKEY_MENU_DETAIL = 129,
+	CFGKEY_TOUCH_PRESET_STATE = 130,
 	// 256+ is reserved
+};
+
+enum class MenuDetail : uint8_t
+{
+	Simple, Normal, Advanced
 };
 
 enum class AutoTristate : uint8_t
@@ -132,6 +139,15 @@ inline constexpr bool optionContentScaleIsValid(const auto &v)
 inline constexpr bool optionMenuScaleIsValid(const auto &v)
 {
 	return v >= 50 && v <= 100;
+}
+
+// touch button preset ids: 0-4 are presets, 5 is the user's custom values
+inline constexpr int touchPresetCustomId = 5;
+
+// touch button size in 1/100mm, 0 = no saved custom value
+inline constexpr bool isValidTouchPrevSize(const auto &v)
+{
+	return v == 0 || (v >= 300 && v <= 3000);
 }
 
 inline constexpr bool isValidFrameInterval(const auto &v)
