@@ -24,6 +24,7 @@
 #include <emuframework/FilePathOptionView.hh>
 #include <emuframework/FilePicker.hh>
 #include <emuframework/Option.hh>
+#include <emuframework/StateThumbnail.hh>
 #include "gui/AutosaveSlotView.hh"
 #include "WindowData.hh"
 #include "InputDeviceData.hh"
@@ -138,8 +139,28 @@ static void suspendEmulation(EmuApp &app)
 	app.system().flushBackupMemory(app);
 }
 
+void EmuApp::captureContentThumbnail()
+{
+	if(!system().hasContent() || !video.image())
+		return;
+	auto path = contentThumbnailPath(system().contentLocation());
+	if(path.empty())
+		return;
+	video.captureContentThumbnail(std::move(path));
+	// Re-render the current framebuffer synchronously so the capture lands
+	// even though emulation is paused/stopped at close and background time.
+	// The emulation thread is suspended so it can't finish a frame (and
+	// consume the capture) concurrently.
+	auto suspendCtx = suspendEmulationThread();
+	renderSystemFramebuffer(video);
+	// If the system couldn't re-render its framebuffer, the capture is
+	// still pending; drop it so it can't land on the next content.
+	video.cancelPendingContentThumbnail();
+}
+
 void EmuApp::closeSystem()
 {
+	captureContentThumbnail();
 	systemTask.stop();
 	showUI();
 	system().closeRuntimeSystem(*this);
@@ -321,6 +342,7 @@ void EmuApp::mainInitCommon(ApplicationInitParams initParams, ApplicationContext
 			if(backgrounded)
 			{
 				suspendEmulation(*this);
+				captureContentThumbnail();
 				if(showsNotificationIcon)
 				{
 					auto title = std::format("{} was suspended", ApplicationMeta::name);
@@ -893,7 +915,13 @@ bool EmuApp::saveState(CStringView path, bool notify)
 
 bool EmuApp::saveStateWithSlot(int slot, bool notify)
 {
-	return saveState(system().statePath(slot), notify);
+	auto path = system().statePath(slot);
+	if(!saveState(path, notify))
+		return false;
+	// thumbnail is captured from the next finished frame; a failure there
+	// never affects the state that was just saved
+	video.captureStateThumbnail(stateThumbnailPath(path));
+	return true;
 }
 
 bool EmuApp::loadState(CStringView path)
@@ -1119,15 +1147,8 @@ FS::PathString EmuApp::makeNextScreenshotFilename()
 	static constexpr std::string_view subDirName = "screenshots";
 	auto &sys = system();
 	auto userPath = sys.userPath(userScreenshotPath);
-	try
-	{
-		FS::createDirectoryUriSegments(appContext(), userPath, subDirName, sys.contentName());
-	}
-	catch(...)
-	{
-		log.error("failed to create screenshots directory in:{}", userPath);
-	}
-	return FS::uriString(userPath, subDirName, sys.contentName(),
+	sys.createContentLocalDirectory(userPath, subDirName);
+	return sys.contentLocalDirectory(userPath, subDirName,
 		appContext().formatDateAndTimeAsFilename(WallClock::now()).append(".png"));
 }
 
