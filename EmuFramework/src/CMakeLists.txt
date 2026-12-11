@@ -26,6 +26,7 @@ target_sources(
 	OutputTimingManager.cc
 	RecentContent.cc
 	RewindManager.cc
+	StateThumbnail.cc
 	ToggleInput.cc
 	TurboInput.cc
 	VideoImageEffect.cc
@@ -52,6 +53,7 @@ target_sources(
 	gui/RecentContentView.cc
 	gui/StateSlotView.cc
 	gui/SystemActionsView.cc
+	gui/ThumbnailMenuItem.cc
 	gui/SystemOptionView.cc
 	gui/TouchConfigView.cc
 	gui/VideoOptionView.cc
