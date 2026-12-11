@@ -29,6 +29,12 @@ namespace EmuEx
 
 constexpr SystemLogger log{"SystemActionsView"};
 
+static constexpr bool USE_MOBILE_ORIENTATION_NAMES = Config::envIsAndroid || Config::envIsIOS;
+static const char *landscapeName = USE_MOBILE_ORIENTATION_NAMES ? "Landscape" : "90° Left";
+static const char *landscape2Name = USE_MOBILE_ORIENTATION_NAMES ? "Landscape 2" : "90° Right";
+static const char *portraitName = USE_MOBILE_ORIENTATION_NAMES ? "Portrait" : "Standard";
+static const char *portrait2Name = USE_MOBILE_ORIENTATION_NAMES ? "Portrait 2" : "Upside Down";
+
 static auto autoSaveName(EmuApp &app)
 {
 	return std::format("Autosave Slot ({})", app.autosaveManager.slotFullName());
@@ -44,7 +50,6 @@ static constexpr TouchPresetDef touchPresetDefs[]
 	{850, 63},   // Subtle: 8.5mm, 25%
 	{850, 229},  // Solid: 8.5mm, 90%
 };
-static constexpr int touchPresetCustomId = 5;
 
 static std::string saveAutosaveName(EmuApp &app)
 {
@@ -234,6 +239,102 @@ SystemActionsView::SystemActionsView(ViewAttachParams attach, bool customMenu):
 			}
 		},
 	},
+	quickAspectItem
+	{
+		[&]()
+		{
+			StaticArrayList<TextMenuItem, 4> aspectItems;
+			aspectItems.emplace_back(AppMeta::aspectRatioInfo.name, attach, MenuItem::Config{.id = std::bit_cast<MenuId>(AppMeta::aspectRatioInfo.aspect.ratio<float>())});
+			aspectItems.emplace_back("1:1", attach, MenuItem::Config{.id = std::bit_cast<MenuId>(1.f)});
+			if(AppMeta::hasRectangularPixels)
+			{
+				aspectItems.emplace_back("Square Pixels", attach, MenuItem::Config{.id = std::bit_cast<MenuId>(-1.f)});
+			}
+			aspectItems.emplace_back("Fill Display", attach, MenuItem::Config{.id = 0});
+			return aspectItems;
+		}()
+	},
+	quickAspect
+	{
+		"Aspect Ratio", attach,
+		std::bit_cast<MenuId>(app().videoAspectRatio()),
+		quickAspectItem,
+		{
+			.onSetDisplayString = [this](auto idx, Gfx::Text &t)
+			{
+				if(idx < quickAspectItem.size())
+					return false;
+				// custom ratio set from Video Options
+				t.resetString(std::format("{:g}", app().videoAspectRatio()));
+				return true;
+			},
+			.defaultItemOnSelect = [this](TextMenuItem &item)
+			{
+				app().setVideoAspectRatio(std::bit_cast<float>(item.id));
+			}
+		},
+	},
+	quickOrientationItem
+	{
+		{"Auto",         attach, {.id = Orientations{}}},
+		{landscapeName,  attach, {.id = Orientations{.landscapeRight = 1}}},
+		{landscape2Name, attach, {.id = Orientations{.landscapeLeft = 1}}},
+		{portraitName,   attach, {.id = Orientations{.portrait = 1}}},
+		{portrait2Name,  attach, {.id = Orientations{.portraitUpsideDown = 1}}},
+	},
+	quickOrientation
+	{
+		"Orientation", attach,
+		MenuId{uint8_t(app().emuOrientation.value())},
+		quickOrientationItem,
+		{
+			.defaultItemOnSelect = [this](TextMenuItem &item) { app().setEmuOrientation(std::bit_cast<Orientations>(uint8_t(item.id))); }
+		},
+	},
+	quickVolumeItem
+	{
+		{"100%", attach, {.id = 100}},
+		{"75%",  attach, {.id = 75}},
+		{"50%",  attach, {.id = 50}},
+		{"25%",  attach, {.id = 25}},
+		{"0%",   attach, {.id = 0}},
+	},
+	quickVolume
+	{
+		"Volume", attach,
+		MenuId{app().audio.maxVolume()},
+		quickVolumeItem,
+		{
+			.onSetDisplayString = [this](auto, Gfx::Text& t)
+			{
+				t.resetString(std::format("{}%", app().audio.maxVolume()));
+				return true;
+			},
+			.defaultItemOnSelect = [this](TextMenuItem &item) { app().audio.setMaxVolume(item.id); }
+		},
+	},
+	quickFastSpeedItem
+	{
+		{"1.5x",  attach, {.id = 150}},
+		{"2x",    attach, {.id = 200}},
+		{"4x",    attach, {.id = 400}},
+		{"8x",    attach, {.id = 800}},
+		{"16x",   attach, {.id = 1600}},
+	},
+	quickFastSpeed
+	{
+		"Fast-forward Speed", attach,
+		MenuId{app().altSpeed(AltSpeedMode::fast)},
+		quickFastSpeedItem,
+		{
+			.onSetDisplayString = [this](auto, Gfx::Text& t)
+			{
+				t.resetString(std::format("{:g}x", app().altSpeedAsDouble(AltSpeedMode::fast)));
+				return true;
+			},
+			.defaultItemOnSelect = [this](TextMenuItem &item) { app().setAltSpeed(AltSpeedMode::fast, item.id); }
+		},
+	},
 	quickRewindItem
 	{
 		{"Off",       attach, {.id = 0}},
@@ -286,23 +387,23 @@ SystemActionsView::SystemActionsView(ViewAttachParams attach, bool customMenu):
 				auto &vc = app().defaultVController();
 				if(item.id == touchPresetCustomId)
 				{
-					if(app().touchPrevSize == 0)
-						return;
-					int16_t prevSize = app().touchPrevSize;
-					int prevAlpha = app().touchPrevAlpha;
-					app().touchPrevSize = vc.buttonSize();
-					app().touchPrevAlpha = vc.buttonAlpha();
-					vc.setButtonSize(prevSize);
-					vc.setButtonAlpha(uint8_t(prevAlpha));
+					// apply the saved custom values without swapping, so
+					// selecting Custom while already custom changes nothing
+					if(app().touchPrevSize != 0)
+					{
+						vc.setButtonSize(app().touchPrevSize);
+						if(app().touchPrevAlpha >= 0)
+							vc.setButtonAlpha(uint8_t(app().touchPrevAlpha));
+					}
 				}
 				else
 				{
-					app().touchPrevSize = vc.buttonSize();
-					app().touchPrevAlpha = vc.buttonAlpha();
+					// presets never overwrite the saved custom values
 					auto preset = touchPresetDefs[item.id];
 					vc.setButtonSize(preset.size);
 					vc.setButtonAlpha(preset.alpha);
 				}
+				app().touchPresetState = item.id;
 			}
 		},
 	}
@@ -311,7 +412,7 @@ SystemActionsView::SystemActionsView(ViewAttachParams attach, bool customMenu):
 	{
 		loadStandardItems();
 	}
-	lastVisibilityKey = (app().simpleMenus ? 1 : 0) | (app().developerSettings ? 2 : 0);
+	lastVisibilityKey = int(app().menuDetail.value());
 }
 
 void SystemActionsView::onShow()
@@ -319,7 +420,7 @@ void SystemActionsView::onShow()
 	if(app().viewController().isShowingEmulation())
 		return;
 	TableView::onShow();
-	int visibilityKey = (app().simpleMenus ? 1 : 0) | (app().developerSettings ? 2 : 0);
+	int visibilityKey = int(app().menuDetail.value());
 	if(visibilityKey != lastVisibilityKey)
 	{
 		lastVisibilityKey = visibilityKey;
@@ -333,6 +434,8 @@ void SystemActionsView::onShow()
 	autosaveNow.setActive(app().autosaveManager.slotName() != noAutosaveName);
 	revertAutosave.setActive(app().autosaveManager.slotName() != noAutosaveName);
 	resetSessionOptions.setActive(app().hasSavedSessionOptions());
+	// reflect manual adjustments made in On-screen Controls since last show
+	quickTouchPreset.setSelected(MenuId{currentTouchPresetId()}, *this);
 }
 
 void SystemActionsView::reloadStandardItems()
@@ -346,13 +449,23 @@ void SystemActionsView::reloadStandardItems()
 
 int SystemActionsView::currentTouchPresetId()
 {
+	// state follows the last action, not value matching: manually adjusted
+	// values that happen to equal a preset still show as Custom
+	if(app().touchPresetState >= 0)
+		return app().touchPresetState;
+	// first run after upgrade: derive the initial state from current values
 	auto &vc = app().defaultVController();
+	int id = touchPresetCustomId;
 	for(int i = 0; i < (int)std::size(touchPresetDefs); i++)
 	{
 		if(vc.buttonSize() == touchPresetDefs[i].size && vc.buttonAlpha() == touchPresetDefs[i].alpha)
-			return i;
+		{
+			id = i;
+			break;
+		}
 	}
-	return touchPresetCustomId;
+	app().touchPresetState = id;
+	return id;
 }
 
 void SystemActionsView::loadStandardItems()
@@ -379,6 +492,10 @@ void SystemActionsView::loadStandardItems()
 		item.emplace_back(&addLauncherIcon);
 	item.emplace_back(&quickHeading);
 	item.emplace_back(&quickOverlay);
+	item.emplace_back(&quickAspect);
+	item.emplace_back(&quickOrientation);
+	item.emplace_back(&quickVolume);
+	item.emplace_back(&quickFastSpeed);
 	item.emplace_back(&quickRewind);
 	quickTouchPreset.setSelected(MenuId{currentTouchPresetId()}, *this);
 	item.emplace_back(&quickTouchPreset);
