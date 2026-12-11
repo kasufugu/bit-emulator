@@ -63,6 +63,17 @@ public:
 	void finishFrame(EmuSystemTaskContext, PixmapView);
 	void clear();
 	void takeGameScreenshot();
+	// Capture the next finished frame as a save-state thumbnail sidecar.
+	// Shares the screenshotNextFrame branch so the per-frame cost is unchanged.
+	void captureStateThumbnail(FS::PathString path);
+	// Same, for the game-list thumbnail next to the ROM file. Kept separate
+	// from the state thumbnail path so a pending capture of one kind never
+	// overwrites the other.
+	void captureContentThumbnail(FS::PathString path);
+	// Drop a pending content thumbnail capture that didn't produce a frame
+	// (e.g. the system can't re-render its framebuffer on demand), so it
+	// can't land on a later frame of different content.
+	void cancelPendingContentThumbnail();
 	bool isExternalTexture() const;
 	Gfx::PixmapBufferTexture& image();
 	Gfx::Renderer& renderer() const;
@@ -84,6 +95,9 @@ protected:
 	PixelFormat renderFmt;
 	Gfx::TextureBufferMode bufferMode{};
 	bool screenshotNextFrame{};
+	bool screenshotWanted{};
+	FS::PathString thumbnailPath{};
+	FS::PathString contentThumbnailPath{};
 	Gfx::ColorSpace colSpace{Gfx::ColorSpace::LINEAR};
 	bool useLinearFilter{true};
 
