@@ -232,7 +232,7 @@ MainMenuView::MainMenuView(ViewAttachParams attach, bool customMenu):
 	{
 		reloadItems();
 	}
-	lastVisibilityKey = (app().simpleMenus ? 1 : 0) | (app().developerSettings ? 2 : 0);
+	lastVisibilityKey = int(app().menuDetail.value());
 }
 
 static void onScanStatus(EmuApp &app, BluetoothScanState status, int arg)
@@ -292,7 +292,7 @@ static void onScanStatus(EmuApp &app, BluetoothScanState status, int arg)
 void MainMenuView::onShow()
 {
 	TableView::onShow();
-	int visibilityKey = (app().simpleMenus ? 1 : 0) | (app().developerSettings ? 2 : 0);
+	int visibilityKey = int(app().menuDetail.value());
 	if(visibilityKey != lastVisibilityKey)
 	{
 		lastVisibilityKey = visibilityKey;
