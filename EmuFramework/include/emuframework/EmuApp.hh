@@ -114,6 +114,10 @@ public:
 		const Input::Event &, EmuSystemCreateParams, ViewAttachParams, CreateSystemCompleteDelegate);
 	void closeSystem();
 	void closeSystemWithoutSave();
+	// Capture the current frame as the game-list thumbnail next to the ROM
+	// file. Called when closing content and when backgrounding, never
+	// during play, so it adds no per-frame cost.
+	void captureContentThumbnail();
 	void reloadSystem(EmuSystemCreateParams params = {});
 	void onSystemCreated();
 	void promptSystemReloadDueToSetOption(ViewAttachParams, const Input::Event &, EmuSystemCreateParams params = {});
@@ -382,24 +386,32 @@ public:
 	{
 		.defaultValue = true
 	}> showsBundledGames;
-	Property<bool, CFGKEY_SIMPLE_MENUS,
+	Property<MenuDetail, CFGKEY_MENU_DETAIL,
 	{
-		.defaultValue = true
-	}> simpleMenus;
-	Property<bool, CFGKEY_DEVELOPER_SETTINGS,
-	{
-		.defaultValue = false
-	}> developerSettings;
+		.defaultValue = MenuDetail::Simple
+	}> menuDetail;
 	Property<int16_t, CFGKEY_TOUCH_PREV_SIZE,
 	{
-		.defaultValue = 0
+		.defaultValue = 0, .isValid = isValidTouchPrevSize
 	}> touchPrevSize;
 	Property<int, CFGKEY_TOUCH_PREV_ALPHA,
 	{
-		.defaultValue = -1
+		.defaultValue = -1, .isValid = isValidWithMinMax<-1, 255>
 	}> touchPrevAlpha;
-	bool showSimpleUI() const { return simpleMenus; }
-	bool showDeveloperItems() const { return developerSettings; }
+	// last touch button preset action: 0-4 preset, 5 custom, -1 unset (derive from values)
+	Property<int, CFGKEY_TOUCH_PRESET_STATE,
+	{
+		.defaultValue = -1, .isValid = isValidWithMinMax<-1, touchPresetCustomId>
+	}> touchPresetState;
+	// manual size/alpha adjustment overwrites the saved custom preset values
+	void saveCustomTouchPreset(int16_t size, int alpha)
+	{
+		touchPrevSize = size;
+		touchPrevAlpha = alpha;
+		touchPresetState = touchPresetCustomId;
+	}
+	bool showSimpleUI() const { return menuDetail == MenuDetail::Simple; }
+	bool showDeveloperItems() const { return menuDetail == MenuDetail::Advanced; }
 	ConditionalProperty<Config::Input::BLUETOOTH, bool, CFGKEY_SHOW_BLUETOOTH_SCAN,
 	{
 		.defaultValue = true, .mutableDefault = true
