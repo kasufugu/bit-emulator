@@ -183,23 +183,35 @@ GUIOptionView::GUIOptionView(ViewAttachParams attach, bool customMenu):
 			app().setShowsBundledGames(item.flipBoolValue(*this));
 		}
 	},
-	simpleMenus
+	menuDetailHeading
 	{
-		"Simple Menus", attach,
-		app().simpleMenus,
-		[this](BoolMenuItem &item)
-		{
-			app().simpleMenus = item.flipBoolValue(*this);
-		}
+		"Menu Detail", attach
 	},
-	developerSettings
+	menuDetailItem
 	{
-		"Developer Settings", attach,
-		app().developerSettings,
-		[this](BoolMenuItem &item)
+		{"Simple - Hide rarely used items", attach, MenuItem::Config{.id = MenuDetail::Simple}},
+		{"Normal - Show all menus", attach, MenuItem::Config{.id = MenuDetail::Normal}},
+		{"Advanced - Show technical options too", attach, MenuItem::Config{.id = MenuDetail::Advanced}}
+	},
+	menuDetail
+	{
+		"Detail Level", attach,
+		MenuId(MenuDetail(app().menuDetail.value())),
+		menuDetailItem,
+		MultiChoiceMenuItem::Config
 		{
-			app().developerSettings = item.flipBoolValue(*this);
-		}
+			.onSetDisplayString = [this](auto, Gfx::Text& t)
+			{
+				switch(app().menuDetail.value())
+				{
+					case MenuDetail::Simple: t.resetString("Simple"); break;
+					case MenuDetail::Normal: t.resetString("Normal"); break;
+					case MenuDetail::Advanced: t.resetString("Advanced"); break;
+				}
+				return true;
+			},
+			.defaultItemOnSelect = [this](TextMenuItem &item) { app().menuDetail = MenuDetail(item.id.val); }
+		},
 	},
 	showBluetoothScan
 	{
@@ -326,8 +338,6 @@ void GUIOptionView::loadStockItems()
 		item.emplace_back(&backNav);
 	}
 	item.emplace_back(&systemActionsIsDefaultMenu);
-	item.emplace_back(&simpleMenus);
-	item.emplace_back(&developerSettings);
 	item.emplace_back(&fontSize);
 	if(used(setWindowSize))
 	{
@@ -365,6 +375,8 @@ void GUIOptionView::loadStockItems()
 	item.emplace_back(&orientationHeading);
 	item.emplace_back(&emuOrientation);
 	item.emplace_back(&menuOrientation);
+	item.emplace_back(&menuDetailHeading);
+	item.emplace_back(&menuDetail);
 }
 
 }
