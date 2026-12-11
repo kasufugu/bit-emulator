@@ -15,6 +15,7 @@
 
 #include <emuframework/StateSlotView.hh>
 #include <emuframework/EmuApp.hh>
+#include <emuframework/StateThumbnail.hh>
 import imagine;
 
 namespace EmuEx
@@ -73,16 +74,37 @@ StateSlotView::StateSlotView(ViewAttachParams attach):
 	}
 {
 	assume(system().hasContent());
-	refreshSlots();
+	for(auto i: iotaCount(stateSlots))
+	{
+		stateSlot[i] = StateSlotMenuItem{"", attach, [this, slot = i](View&)
+		{
+			auto &app = this->app();
+			auto &sys = app.system();
+			stateSlot[app.stateSlot()].setHighlighted(false);
+			stateSlot[slot].setHighlighted(true);
+			app.setStateSlot(slot);
+			log.info("set state slot:{}", app.stateSlot());
+			slotHeading.compile(slotHeadingName(app));
+			load.setActive(sys.stateExists(app.stateSlot()));
+			postDraw();
+		}};
+	}
+	refreshSlots(false);
 }
 
 void StateSlotView::onShow()
 {
-	refreshSlots();
+	refreshSlots(true);
 	place();
 }
 
-void StateSlotView::refreshSlot(int slot)
+// Note: thumbnails are intentionally not released in onHide(). Hiding
+// also happens when the app is backgrounded, and returning to the
+// foreground does not call onShow() again, so releasing here would
+// leave the rows without thumbnails. The textures are kept while this
+// view exists and freed when it is destroyed.
+
+void StateSlotView::refreshSlot(int slot, bool loadThumb)
 {
 	auto &app = this->app();
 	auto &sys = app.system();
@@ -97,27 +119,23 @@ void StateSlotView::refreshSlot(int slot)
 			return std::format("{}", sys.stateSlotName(slot));
 	};
 	auto &s = stateSlot[slot];
-	s = {str(), attachParams(), [this, slot](View&)
+	if(loadThumb)
 	{
-		auto &app = this->app();
-		auto &sys = app.system();
-		stateSlot[app.stateSlot()].setHighlighted(false);
-		stateSlot[slot].setHighlighted(true);
-		app.setStateSlot(slot);
-		log.info("set state slot:{}", app.stateSlot());
-		slotHeading.compile(slotHeadingName(app));
-		load.setActive(sys.stateExists(app.stateSlot()));
-		postDraw();
-	}};
+		if(fileExists)
+			s.setThumbnail(loadStateThumbnail(renderer(), appContext(), stateThumbnailPath(saveStr)));
+		else
+			s.clearThumbnail();
+	}
+	s.compile(str());
 	if(slot == app.stateSlot())
 		load.setActive(fileExists);
 }
 
-void StateSlotView::refreshSlots()
+void StateSlotView::refreshSlots(bool loadThumbs)
 {
 	for(auto i: iotaCount(stateSlots))
 	{
-		refreshSlot(i);
+		refreshSlot(i, loadThumbs);
 	}
 	stateSlot[app().stateSlot()].setHighlighted(true);
 }
@@ -128,7 +146,9 @@ void StateSlotView::doSaveState()
 	auto slot = app.stateSlot();
 	if(app.saveStateWithSlot(slot, false))
 		app.showEmulation();
-	refreshSlot(slot);
+	// the new thumbnail is captured from the next frame, so keep showing
+	// the current one until the view is shown again
+	refreshSlot(slot, false);
 	place();
 }
 
