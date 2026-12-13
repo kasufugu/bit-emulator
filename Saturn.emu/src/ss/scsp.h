@@ -31,7 +31,11 @@ class SS_SCSP
  void Reset(bool powering_up) MDFN_COLD;
 
  // Use int16 if the SCSP is connected to a 16-bit DAC, int32 if an 18-bit DAC
- template<typename T_out = int16>
+ // Muted=true: advance timers/envelopes/phase/LFO exactly as normal,
+ // but skip DSP, waveform fetch/interpolation and mixing. Used only
+ // when the frontend has muted audio (user setting), to save the
+ // sample-generation cost during fast-forward.
+ template<typename T_out = int16, bool Muted = false>
  void RunSample(T_out* outlr, void (*midi_out)(uint8) = nullptr);
 
  template<typename T, bool IsWrite>

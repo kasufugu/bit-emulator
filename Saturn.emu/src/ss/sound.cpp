@@ -56,6 +56,7 @@ static sscpu_timestamp_t lastts;
 
 static MDFN_jmp_buf jbuf;
 
+static bool soundMuted;
 static int16 IBuffer[1024][2];
 static uint32 IBufferCount;
 static SpeexResamplerState* resampler = NULL;
@@ -230,6 +231,11 @@ void SOUND_Kill(void)
  }
 }
 
+void SOUND_SetMuted(bool muted)
+{
+ soundMuted = muted;
+}
+
 void SOUND_Set68KActive(bool active)
 {
  SoundCPU.SetExtHalted(!active);
@@ -260,7 +266,13 @@ static NO_INLINE void RunSCSP(void)
  //
  //
  int16* const bp = IBuffer[IBufferCount];
- SCSP.RunSample(bp, MIDI_Out);
+ if(soundMuted)
+ {
+  SCSP.RunSample<int16, true>(bp, MIDI_Out);
+  bp[0] = bp[1] = 0;
+ }
+ else
+  SCSP.RunSample(bp, MIDI_Out);
  //bp[0] = rand();
  //bp[1] = rand();
  bp[0] = (bp[0] * 27 + 16) >> 5;
@@ -340,7 +352,15 @@ void SOUND_StartFrame(double rate, uint32 quality)
 
 int32 SOUND_FlushOutput(int16* SoundBuf, const int32 SoundBufMaxSize, const bool reverse)
 {
- if(SoundBuf && reverse)
+ if(!SoundBuf)
+ {
+  // Audio muted/skipped by the frontend (e.g. fast-forward pacing):
+  // discard buffered samples instead of writing to a null buffer.
+  IBufferCount = 0;
+  return 0;
+ }
+
+ if(reverse)
  {
   for(unsigned lr = 0; lr < 2; lr++)
   {

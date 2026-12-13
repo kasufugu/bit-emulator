@@ -75,6 +75,11 @@ public:
 	int maxRate() const { return defaultRate; }
 	void setStereo(bool on);
 	void setSpeedMultiplier(double speed);
+	// Actual playback speed achieved (may be below the target multiplier
+	// on heavy systems during fast-forward). Audio thinning in
+	// writeFrames() follows this, not the target, so the amount of
+	// audio written matches the frames actually produced.
+	void setEffectiveSpeedMultiplier(double speed) { effectiveSpeedMultiplier = speed; }
 	float volume() const { return currentVolume; }
 	bool setMaxVolume(int8_t vol);
 	int8_t maxVolume() const { return std::round(maxVolume_ * 100.f); }
@@ -95,6 +100,7 @@ protected:
 	RingBuffer<uint8_t, RingBufferConf{.mirrored = true}> rBuff;
 	SteadyClockTimePoint lastUnderrunTime{};
 	double speedMultiplier{1.};
+	double effectiveSpeedMultiplier{1.};
 	size_t targetBufferFillBytes{};
 	size_t bufferIncrementBytes{};
 	int defaultRate;

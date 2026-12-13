@@ -256,7 +256,7 @@ void EmuAudio::writeFrames(const void *samples, size_t framesToWrite)
 	switch(audioWriteState)
 	{
 		case AudioWriteState::MULTI_UNDERRUN:
-			if(speedMultiplier == 1. && addSoundBuffersOnUnderrun &&
+			if(speedMultiplier >= 1. && addSoundBuffersOnUnderrun &&
 				inputFormat.bytesToTime(rBuff.capacity()).count() <= 1.) // hard cap buffer increase to 1 sec
 			{
 				log.warn("increasing buffer size due to multiple underruns within a short time");
@@ -271,9 +271,9 @@ void EmuAudio::writeFrames(const void *samples, size_t framesToWrite)
 		break;
 	}
 	const size_t sampleFrames = framesToWrite;
-	if(speedMultiplier != 1.) [[unlikely]]
+	if(effectiveSpeedMultiplier != 1.) [[unlikely]]
 	{
-		framesToWrite = std::ceil((double)framesToWrite / speedMultiplier);
+		framesToWrite = std::ceil((double)framesToWrite / effectiveSpeedMultiplier);
 		framesToWrite = std::max(framesToWrite, 1zu);
 	}
 	auto bytes = inputFormat.framesToBytes(framesToWrite);
@@ -343,6 +343,7 @@ void EmuAudio::setSpeedMultiplier(double speed)
 	if(speedMultiplier == speed)
 		return;
 	speedMultiplier = speed;
+	effectiveSpeedMultiplier = speed;
 	log.info("set speed multiplier:{}", speed);
 	updateVolume();
 	updateAddBuffersOnUnderrun();
@@ -365,7 +366,9 @@ void EmuAudio::updateVolume()
 	}
 }
 
-void EmuAudio::updateAddBuffersOnUnderrun() { addSoundBuffersOnUnderrun = speedMultiplier == 1. ? addSoundBuffersOnUnderrunSetting : false; }
+// Allow buffer auto-growth during fast-forward too: heavy systems underrun
+// there first, and a thicker buffer smooths it out. Slow-motion unchanged.
+void EmuAudio::updateAddBuffersOnUnderrun() { addSoundBuffersOnUnderrun = speedMultiplier >= 1. ? addSoundBuffersOnUnderrunSetting : false; }
 
 constexpr bool isValidVolumeSetting(int8_t vol) { return vol >= 0 && vol <= 125; }
 

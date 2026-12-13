@@ -431,16 +431,102 @@ bool EmuSystemTask::advanceFrames(FrameParams frameParams)
 	// cap advanced frames if we're falling behind
 	if(frameInfo.duration > Milliseconds{70})
 		frameInfo.advanced = std::min(frameInfo.advanced, 4);
+	const bool fastForward = sys.frameRateMultiplier > 1.;
+	if(fastForward)
+	{
+		// Budget pacing: on heavy systems the wall-clock target can demand
+		// more frames per vsync than the CPU can deliver, and the resulting
+		// lateness debt chains into judder at any multiplier. Instead, run
+		// only as many frames as fit in this vsync's time budget (based on
+		// the measured per-frame cost) and forgive the rest: dropped frames
+		// are not repaid later, so playback stays at a steady, slightly
+		// slower-than-target tempo. A capped credit carries fractional
+		// budget between callbacks so speeds between whole frames-per-vsync
+		// (e.g. 1.5x) are still reachable on average.
+		viewCtrl.presentTime = {};
+		// Respect the user's "Sound During Fast/Slow Mode" setting: only
+		// when they have FF sound off do we stop generating audio at all
+		// (saving the generation/resampling cost). Otherwise audio is
+		// always generated, and thinning follows the effective speed
+		// actually achieved (below), not the target multiplier.
+		if(audioPtr && !audioPtr->isEnabledDuringAltSpeed())
+			audioPtr = nullptr;
+		if(ffFrameCostNs > 0.)
+		{
+			double budgetNs = double(duration_cast<Nanoseconds>(frameParams.duration).count()) * 0.95;
+			if(budgetNs <= 0.)
+				budgetNs = double(duration_cast<Nanoseconds>(frameInfo.duration).count()) * 0.95;
+			if(budgetNs > 0.)
+			{
+				// Drawn and skip (undrawn) frames cost differently: a skip
+				// frame omits video rendering/commit, so on heavy systems
+				// it can be much cheaper. Budget with both costs: running
+				// n frames in one callback costs (n-1) skip + 1 drawn.
+				// Until a skip frame has been measured, estimate it at
+				// 55% of a drawn frame so the first multi-frame callback
+				// can happen and provide the measurement.
+				double skipCostNs = ffSkipCostNs > 0. ? ffSkipCostNs : ffFrameCostNs * 0.55;
+				ffBudgetCreditNs = std::min(ffBudgetCreditNs + budgetNs,
+					budgetNs + ffFrameCostNs + skipCostNs);
+				int frames = 1;
+				while(frames < frameInfo.advanced &&
+					double(frames) * skipCostNs + ffFrameCostNs <= ffBudgetCreditNs)
+					frames++;
+				ffBudgetCreditNs -= double(frames - 1) * skipCostNs + ffFrameCostNs;
+				frameInfo.advanced = frames;
+				// Effective speed of this callback: frames run relative to
+				// the nominal frames for this vsync interval at 1x. Audio
+				// thinning follows this so written audio matches produced
+				// frames even when the target multiplier is unreachable
+				// (previously thinning by the target left gaps/underruns).
+				double nominalFrames = double(duration_cast<Nanoseconds>(frameParams.duration).count())
+					* sys.frameRate().hz() / 1e9;
+				if(nominalFrames <= 0.)
+					nominalFrames = 1.;
+				double effective = double(frames) / nominalFrames;
+				if(audioPtr)
+					audioPtr->setEffectiveSpeedMultiplier(effective);
+			}
+		}
+	}
+	else
+	{
+		ffBudgetCreditNs = 0.;
+	}
 	EmuVideo *videoPtr = savedAdvancedFrames ? nullptr : &app.video;
 	bool shouldWait{};
 	if(videoPtr)
 	{
 		app.record(FrameTimingStatEvent::startOfFrame, frameParams.time);
 		app.record(FrameTimingStatEvent::startOfEmulation);
-		shouldWait = setWaitForPresent();
+		// Don't block on present while fast-forwarding: the low-latency
+		// wait only adds to the lateness chain when frames overrun.
+		shouldWait = setWaitForPresent() && !fastForward;
+		if(fastForward)
+			waitingForPresent_ = false;
 	}
 	//log.debug("running {} frame(s), skip:{}", frameInfo.advanced, !videoPtr);
-	sys.runFrames({this}, videoPtr, audioPtr, frameInfo.advanced);
+	if(fastForward)
+	{
+		// Measure skip and drawn frame costs separately (runFrames runs
+		// advanced-1 skip frames then 1 drawn frame).
+		if(frameInfo.advanced > 1)
+		{
+			auto skipStart = SteadyClock::now();
+			sys.skipFrames({this}, frameInfo.advanced - 1, audioPtr);
+			double perSkipNs = double(duration_cast<Nanoseconds>(SteadyClock::now() - skipStart).count())
+				/ (frameInfo.advanced - 1);
+			ffSkipCostNs = ffSkipCostNs > 0. ? ffSkipCostNs * 0.8 + perSkipNs * 0.2 : perSkipNs;
+		}
+		auto runStart = SteadyClock::now();
+		sys.runFrames({this}, videoPtr, audioPtr, 1);
+		double perFrameNs = double(duration_cast<Nanoseconds>(SteadyClock::now() - runStart).count());
+		ffFrameCostNs = ffFrameCostNs > 0. ? ffFrameCostNs * 0.8 + perFrameNs * 0.2 : perFrameNs;
+	}
+	else
+	{
+		sys.runFrames({this}, videoPtr, audioPtr, frameInfo.advanced);
+	}
 	app.inputManager.turboActions.update(app);
 	if(!videoPtr)
 		return false;

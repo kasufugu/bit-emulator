@@ -31,6 +31,7 @@ void SOUND_Reset(bool powering_up) MDFN_COLD;
 void SOUND_Kill(void) MDFN_COLD;
 
 void SOUND_Set68KActive(bool active);
+void SOUND_SetMuted(bool muted);
 void SOUND_Reset68K(void);
 void SOUND_ResetSCSP(void);
 

@@ -148,6 +148,12 @@ private:
 	binary_semaphore suspendSem{0};
 	FrameRateConfig frameRateConfig;
 	int savedAdvancedFrames{};
+	// Fast-forward budget pacing state (only used when frameRateMultiplier > 1):
+	// EMA of measured per-frame emulation cost, and leftover time credit
+	// carried between vsync callbacks (capped, so debt never accumulates).
+	double ffFrameCostNs{}; // drawn frame
+	double ffSkipCostNs{}; // skip (undrawn) frame, 0 until measured
+	double ffBudgetCreditNs{};
 	FrameRateDetector frameRateDetector;
 	ConditionalMember<Config::multipleScreenFrameRates, std::flat_map<SteadyClockDuration, FrameRate>> detectedFrameRateMap;
 public:

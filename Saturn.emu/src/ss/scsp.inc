@@ -1409,7 +1409,7 @@ INLINE void SS_SCSP::RunDSP(void)
 //
 //
 //
-template<typename T_out>
+template<typename T_out, bool Muted>
 INLINE void SS_SCSP::RunSample(T_out* outlr, void (*midi_out)(uint8))
 {
  const uint32 SampleCounter = GlobalCounter >> 5;
@@ -1449,10 +1449,13 @@ INLINE void SS_SCSP::RunSample(T_out* outlr, void (*midi_out)(uint8))
  //
  //
  //
- RunDSP();
+ if constexpr(!Muted)
+ {
+  RunDSP();
 
- for(unsigned i = 0; i < 0x10; i++)
-  DSP.MIXS[i] = 0;
+  for(unsigned i = 0; i < 0x10; i++)
+   DSP.MIXS[i] = 0;
+ }
  //
  //
  //
@@ -1537,6 +1540,21 @@ INLINE void SS_SCSP::RunSample(T_out* outlr, void (*midi_out)(uint8))
  for(unsigned slot = 0; slot < 32; slot++)
  {
   auto* s = &Slots[slot];
+  if constexpr(Muted)
+  {
+   // Advance waveform phase, LFO and noise LFSR exactly as the
+   // audible path does, but skip fetch/interpolation/mixing.
+   if(s->WFAllowAccess)
+   {
+    s->PhaseWhacker += (((0x400 ^ s->FreqNum) + GetPLFO(s)) << (s->Octave ^ 0x8)) >> 4;
+    s->CurrentAddr += s->PhaseWhacker >> 14;
+    s->PhaseWhacker &= (1U << 14) - 1;
+   }
+   RunLFO(s);
+   LFSR = (LFSR >> 1) | (((LFSR >> 5) ^ LFSR) & 1) << 16;
+   GlobalCounter++;
+   continue;
+  }
   uint32 mdata = 0;
   uint16 sample = 0;
 
