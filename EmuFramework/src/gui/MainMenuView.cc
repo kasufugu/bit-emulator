@@ -34,6 +34,15 @@ class OptionCategoryView : public TableView, public EmuAppHelper
 public:
 	OptionCategoryView(ViewAttachParams attach);
 
+	void onShow() override
+	{
+		TableView::onShow();
+		// item count depends on Menu Detail (Frame Timing is hidden in
+		// Simple), which may have changed in GUI Options since this
+		// view was last shown
+		place();
+	}
+
 protected:
 	TextMenuItem subConfig[7];
 };

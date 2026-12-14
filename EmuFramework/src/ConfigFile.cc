@@ -281,6 +281,14 @@ EmuApp::ConfigParams EmuApp::loadConfigFile(ApplicationContext ctx)
 	return appConfig;
 }
 
+void EmuApp::setMenuDetail(MenuDetail detail)
+{
+	menuDetail = detail;
+	// save immediately: config is otherwise only written on exit, so a
+	// force-stop / reinstall / kill before exit would revert to Simple
+	saveConfigFile(appContext());
+}
+
 void EmuApp::saveConfigFile(ApplicationContext ctx)
 {
 	auto configFilePath = FS::pathString(ctx.supportPath(), "config");

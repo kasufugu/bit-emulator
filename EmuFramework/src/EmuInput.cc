@@ -144,7 +144,8 @@ bool InputManager::handleAppActionKeyInput(EmuApp& app, InputAction action, cons
 		{
 			if(!isPushed)
 				break;
-			viewController.inputView.toggleAltSpeedMode(AltSpeedMode::fast);
+			bool on = viewController.inputView.toggleAltSpeedMode(AltSpeedMode::fast);
+			app.postMessage(1, false, on ? "Fast-forward: On" : "Fast-forward: Off");
 		}
 		break;
 		case openMenu:

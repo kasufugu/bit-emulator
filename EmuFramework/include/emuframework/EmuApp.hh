@@ -200,6 +200,7 @@ public:
 	FS::PathString makeNextScreenshotFilename();
 	bool mogaManagerIsActive() const { return bool(mogaManagerPtr); }
 	void setMogaManagerActive(bool on, bool notify);
+	void setMenuDetail(MenuDetail);
 	void closeBluetoothConnections();
 	ViewAttachParams attachParams();
 	Viewport makeViewport(const Window &win) const;

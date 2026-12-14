@@ -210,7 +210,7 @@ GUIOptionView::GUIOptionView(ViewAttachParams attach, bool customMenu):
 				}
 				return true;
 			},
-			.defaultItemOnSelect = [this](TextMenuItem &item) { app().menuDetail = MenuDetail(item.id.val); }
+			.defaultItemOnSelect = [this](TextMenuItem &item) { app().setMenuDetail(MenuDetail(item.id.val)); }
 		},
 	},
 	showBluetoothScan
