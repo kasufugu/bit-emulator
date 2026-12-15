@@ -160,6 +160,12 @@ public:
 	void onStop();
 	void closeSystem();
 	bool onPointerInputStart(const Input::MotionEvent&, Input::DragTrackerState, WindowRect gameRect);
+	// analog input (optional): touch stick element reports its KeyInfo
+	// with x/y in [-1, 1]; physical pad axes report player + axis id.
+	// Return true from handleAnalogAxisInput to consume the axis,
+	// otherwise it falls back to imagine's axis-as-keys emulation.
+	void handleAnalogStickInput(KeyInfo, float x, float y);
+	bool handleAnalogAxisInput(int player, Input::AxisId, float value);
 	bool onPointerInputUpdate(const Input::MotionEvent&, Input::DragTrackerState current, Input::DragTrackerState previous, WindowRect gameRect);
 	bool onPointerInputEnd(const Input::MotionEvent&, Input::DragTrackerState, WindowRect gameRect);
 	void onVKeyboardShown(VControllerKeyboard &, bool shown);

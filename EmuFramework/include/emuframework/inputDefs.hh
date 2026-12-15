@@ -113,7 +113,7 @@ struct InputAction
 
 enum class InputComponent : uint8_t
 {
-	ui, dPad, button, trigger
+	ui, dPad, button, trigger, analogStick
 };
 
 struct InputComponentFlags

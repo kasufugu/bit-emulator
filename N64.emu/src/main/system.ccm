@@ -1,0 +1,688 @@
+/*  This file is part of BitN64.
+
+	BitN64 is free software: you can redistribute it and/or modify
+	it under the terms of the GNU General Public License as published by
+	the Free Software Foundation, either version 3 of the License, or
+	(at your option) any later version.
+
+	BitN64 is distributed in the hope that it will be useful,
+	but WITHOUT ANY WARRANTY; without even the implied warranty of
+	MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+	GNU General Public License for more details.
+
+	You should have received a copy of the GNU General Public License
+	along with BitN64.  If not, see <http://www.gnu.org/licenses/> */
+
+module;
+#include "libretro.h"
+#include <cstdio>
+
+export module system;
+import emuex;
+import imagine;
+import std;
+
+namespace EmuEx
+{
+
+using namespace IG;
+
+export enum class N64Key: KeyCode
+{
+	Up = 1,
+	Right = 2,
+	Down = 3,
+	Left = 4,
+	Start = 5,
+	A = 6,
+	B = 7,
+	L = 8,
+	R = 9,
+	Z = 10,
+	CUp = 11,
+	CRight = 12,
+	CDown = 13,
+	CLeft = 14,
+	// analog stick code (touch element only, not a digital pad bit)
+	Stick = 15
+};
+
+enum
+{
+	CFGKEY_RENDERER = 300, // 0 = GLideN64 (HW), 1 = Angrylion (software)
+	CFGKEY_RSP = 301, // 0 = HLE, 1 = CXD4 (LLE)
+	CFGKEY_DIAG_GL_STATE_RESTORE = 302, // u-diag A/B: restore core GL snapshot
+	CFGKEY_DIAG_DEPTH_MODE = 303, // v-diag A/B: GLideN64 depth handling
+	CFGKEY_DIAG_PRESENT_MODE = 304, // w-diag A/B: HW presentation path
+	CFGKEY_DIAG_GLIDE_PRESET = 305, // x-diag A/B: GLideN64 option preset
+	CFGKEY_RSP_MODE = 306, // 0 = Parallel RSP (ad-diag default), 1 = CXD4 fallback
+	CFGKEY_VI_OVERLAY = 307, // ab-diag: 0 = AA only, 1 = Filtered, 2 = Unfiltered
+	CFGKEY_THREADS = 308, // ae-diag: 0 = all threads, 1 = 4, 2 = 6, 3 = 2
+	CFGKEY_DISABLE_EXTRA_MEM = 309, // ae-diag: bool, ForceDisableExtraMem
+	CFGKEY_RENDERER_MODE = 310, // ar-diag: 0 = Angrylion, 1 = paraLLEl-RDP (Vulkan, default)
+	CFGKEY_VK_PACING = 311, // aj-diag: 0 = stable 1-frame, 1 = smooth 2-frame (ai)
+	CFGKEY_VK_RDP_SYNC = 312, // al-diag: 0 = async RDP (default), 1 = synchronous RDP (ak)
+	CFGKEY_VK_UPSCALE = 313, // am-diag: 0 = 1x (default), 1 = 2x, 2 = 4x paraLLEl-RDP upscaling
+	CFGKEY_TOUCH_LAYOUT = 314, // an/aq-diag: touch layout version; <1 resets groups, <3 restores FF corner + lowers landscape stack
+	CFGKEY_VK_PRESENT = 315, // ao-diag: 0 = CPU readback (default), 1 = direct GL interop (diag)
+	CFGKEY_VK_SSAA = 316, // av-diag: 0 = SSAA off (default), 1 = render at 2x the Upscaling output, downscale 1/2
+	CFGKEY_VK_VI_FILTER = 317, // bb-diag: 1 = VI filters on (default), 0 = all five off (bc: migrated to mask)
+	CFGKEY_VK_VI_FILTER_MASK = 318, // bc-diag: bitmask of paraLLEl VI filters (aa=1, bilinear=2, divot=4, gamma=8, dither=16; 31 = all on, default)
+	CFGKEY_CPU_MODE = 319 // bt: 0 = Auto (default), 1 = Dynarec, 2 = Interpreter
+};
+
+export bool hasN64Extension(std::string_view name)
+{
+	return endsWithAnyCaseless(name, ".z64", ".v64", ".n64", ".bin", ".u1");
+}
+
+// Minimal libretro frontend function table, resolved via dlopen("libretro.so")
+struct RetroCore
+{
+	void *handle{};
+	void (*set_environment)(retro_environment_t);
+	void (*set_video_refresh)(retro_video_refresh_t);
+	void (*set_audio_sample)(retro_audio_sample_t);
+	void (*set_audio_sample_batch)(retro_audio_sample_batch_t);
+	void (*set_input_poll)(retro_input_poll_t);
+	void (*set_input_state)(retro_input_state_t);
+	void (*init)();
+	void (*deinit)();
+	unsigned (*api_version)();
+	void (*get_system_info)(retro_system_info*);
+	void (*get_system_av_info)(retro_system_av_info*);
+	void (*set_controller_port_device)(unsigned, unsigned);
+	void (*reset)();
+	void (*run)();
+	size_t (*serialize_size)();
+	bool (*serialize)(void*, size_t);
+	bool (*unserialize)(const void*, size_t);
+	bool (*load_game)(const retro_game_info*);
+	void (*unload_game)();
+	void* (*get_memory_data)(unsigned);
+	size_t (*get_memory_size)(unsigned);
+	bool loaded() const { return handle != nullptr; }
+};
+
+export class N64System final: public EmuSystem
+{
+public:
+	RetroCore core;
+	bool coreInited{};
+	bool gameLoaded{};
+	std::array<uint32_t, 2> padBits{}; // bit (N64Key code - 1), codes 1..14
+	// Fast-forward input latch (same as BitPS): during FF the core
+	// polls in bursts and a short tap can be pushed+released on the
+	// UI thread between polls, losing the input.
+	std::array<uint32_t, 2> latchedBits{};
+	std::array<std::array<uint8_t, 14>, 2> latchPolls{};
+	// analog stick in [-1, 1]: [player][axis 0=x,1=y], touch and
+	// physical sources kept separate, largest magnitude wins.
+	std::array<std::array<float, 2>, 2> touchAnalog{};
+	std::array<std::array<float, 2>, 2> physAnalog{};
+	// user options (applied at content load)
+	// ab-diag: GLideN64 is cut. Its color-copy pass breaks
+	// geometry on the test device (Mali-G57) and the remaining
+	// missing-piece hunt is not worth it. The GLide/HW code
+	// below stays dormant (deleting it wholesale is a large,
+	// risky change for no user benefit) but is unreachable:
+	// persisted GLide diag settings are read-and-discarded and
+	// SET_HW_RENDER is refused unless the af-diag paraLLEl-RDP
+	// (Vulkan) switch below is selected for this load.
+	// af-diag: renderer switch. 0 = Angrylion (software),
+	// 1 = paraLLEl-RDP (Vulkan HW render + CPU readback or
+	// direct GL interop present). Persisted, applied at
+	// content load; a failed paraLLEl load falls back to
+	// Angrylion for that load only and leaves the setting
+	// untouched.
+	// ar-diag: paraLLEl-RDP is the default (user decision:
+	// async RDP reached ~98.6% Mario / 2x FF Ocarina on the
+	// low-end Mali-G57 test device, Angrylion cannot FF).
+	// Unset configs land on paraLLEl; an explicitly saved
+	// Angrylion choice (key 310 = 0, now written explicitly
+	// since 1 is the unwritten default) is respected.
+	int rendererMode{1}; // 0 = Angrylion, 1 = paraLLEl-RDP (default)
+	int appliedRendererMode{}; // renderer actually used by the current load
+	bool useAngrylion{false}; // appliedRendererMode == 0, kept for existing paths
+	bool sessionAngrylion{}; // auto-fallback for this load only, not persisted
+	// ab-diag: HLE + Angrylion silently falls back to the CXD4
+	// interpreter in this core ("Selected HLE RSP with
+	// Angrylion, falling back to CXD4!"), so the old HLE
+	// default was really CXD4.
+	// ac-diag: the old bundled libretro.so was built with
+	// HAVE_PARALLEL_RSP=0, so selecting Parallel null-called
+	// rsp.initiateRSP and crashed every load.
+	// ad-diag: core rebuilt from upstream 8623e49 with
+	// HAVE_PARALLEL_RSP=1 (HAVE_PARALLEL_RDP=0, GLES3), so
+	// Parallel RSP (dynarec) is the default again. CXD4 stays
+	// selectable as the compatibility fallback. Ids unchanged
+	// (0 = Parallel, 1 = CXD4); ac's CXD4 default was never
+	// persisted, so ac configs land on Parallel.
+	int rspMode{}; // 0 = Parallel (default), 1 = CXD4 fallback
+	// bt: CPU core. 0 = Auto (default): commercial ROMs use
+	// the dynarec, libdragon homebrew (zero header CRC +
+	// "NED" game code) uses the cached interpreter and the
+	// CXD4 LLE RSP, because mupen64plus dynarec crashes on
+	// recent libdragon IPL3 boot code and Parallel RSP is
+	// suspect with tiny3d custom RSP microcode (all five
+	// tested homebrew titles failed to boot on device,
+	// including old-IPL3 Driving Strikers). 1 = Dynarec
+	// always, 2 = Interpreter always (RSP setting kept).
+	// bu: Auto homebrew also drops paraLLEl-RDP async to
+	// Angrylion for that load (libdragon rspq syncpoint
+	// timeout on bt); explicit choices keep Renderer.
+	// Applied at content load (core options).
+	int cpuMode{}; // 0 = Auto (default), 1 = Dynarec, 2 = Interpreter
+	int appliedCpuMode{}; // 0 = dynamic_recompiler, 1 = cached_interpreter
+	int appliedRspMode{}; // rspMode possibly overridden by Auto homebrew
+	bool sessionHomebrew{}; // Auto detected libdragon homebrew this load
+	// ab-diag: VI overlay "Filtered" is the heaviest mode;
+	// "AA only" is the new default. Values verified against
+	// libretro.so strings: "AA only" / "Filtered" /
+	// "Unfiltered".
+	int viOverlayMode{}; // 0 = AA only (default), 1 = Filtered, 2 = Unfiltered
+	// ae-diag: Angrylion thread count. "all threads" also
+	// schedules work on little cores on big.LITTLE devices
+	// (A202ZT), which may cost more in sync than it gains;
+	// 4/6/2 let the user compare on device.
+	int threadMode{}; // 0 = all threads (default), 1 = 4, 2 = 6, 3 = 2
+	// ae-diag: ForceDisableExtraMem. Default off (Expansion
+	// Pak enabled); disabling may speed some games slightly
+	// but breaks titles that require the Pak.
+	bool disableExtraMem{};
+	// aj-diag: paraLLEl present pacing. 0 = stable (target
+	// 1-frame delay, stale-frame drop to resync; default),
+	// 1 = smooth (ai behaviour, ~2-frame target delay).
+	// Applied live in captureVulkanFrame, no reload needed.
+	int vkPacingMode{};
+	int diagSessionVkPacingMode{};
+	// al-diag: paraLLEl-RDP synchronous mode. 0 = async
+	// (default): the CPU does not wait for RDP completion
+	// inside core.run, which should cut coreRun mean/variance
+	// (ak: avg 12.92ms sd 11.21). Picture accuracy is the
+	// same; the risk is framebuffer-readback timing in some
+	// titles, so 1 = synchronous (ak behaviour) stays
+	// selectable. Applied at content load (core option).
+	int vkRdpSyncMode{};
+	int diagSessionVkRdpSyncMode{};
+	// am-diag: paraLLEl-RDP internal upscaling factor. Core
+	// option values are 1x/2x/4x/8x only (no 3x); 8x is not
+	// offered (readback cost/memory on low-end devices).
+	// 0 = 1x native (default, exact), 1 = 2x, 2 = 4x.
+	// Applied at content load (core option, restart).
+	int vkUpscaleMode{};
+	int diagSessionVkUpscaleMode{};
+	// ao-diag: paraLLEl present path. 0 = CPU readback ring
+	// (default, am behaviour), 1 = direct GL interop diag:
+	// GPU copy into an exportable AHB-backed VkImage, imported
+	// as an EGLImage GL texture and shown via setExternalImage,
+	// no CPU readback. Applied at content load (the Vulkan
+	// device is created with the external-memory extensions
+	// only when selected); any probe/setup failure falls back
+	// to readback for the rest of the session.
+	int vkPresentMode{};
+	int diagSessionVkPresentMode{};
+	// av-diag: paraLLEl SSAA (downsampling). 0 = off
+	// (default), 1 = on: core upscaling is doubled
+	// relative to the Upscaling setting and downscaling
+	// 1/2 is applied after VI, so the presented size is
+	// unchanged (Upscaling 1x + SSAA = 2x render -> 1x
+	// output, the main test case; 2x + SSAA = 4x -> 2x;
+	// 4x + SSAA = 8x -> 4x). Applied at content load
+	// (core options). Super-sampled framebuffer read-back
+	// stays off to isolate the downsampling effect.
+	int vkSsaaMode{};
+	int diagSessionVkSsaaMode{};
+	// bc-diag: paraLLEl VI filters individually switchable
+	// (bb was one group switch; these were unpinned, so the
+	// core enabled all five). Bitmask: VI AA=1, VI
+	// bilinear=2, divot=4, gamma dither=8, dither
+	// filter=16. 31 = all on (default, current picture);
+	// clearing bits reduces GPU scanout work at the cost
+	// of a rougher final picture. Applied at content load
+	// (core options). The bb group value (key 317) is
+	// migrated: 0 -> mask 0, unless a mask is also saved.
+	int vkViFilterMask{31};
+	int diagSessionVkViFilterMask{31};
+	// an-diag: saved touch layouts from before the an default
+	// component order keep the old overlapping arrangement;
+	// reset the groups once when this is < 1 (see
+	// onOptionsLoaded), then persist 1 so later user
+	// customisation is kept.
+	int touchLayoutVersion{};
+	// u-diag A/B: when false, the core-end GL snapshot is still
+	// taken after every core entry, but is not restored before the
+	// next entry. This isolates the n-diag state-isolation restore
+	// itself from the expanded snapshot contents.
+	bool diagGlStateRestore{true};
+	// v-diag A/B: GLideN64 depth handling, applied at content load.
+	// 0 = core defaults (fragment depth write on, N64 depth compare
+	// off), 1 = N64DepthCompare on, 2 = fragment depth write off.
+	// u-diag proved the expanded GL snapshot alone does not fix the
+	// missing-geometry picture and restore-off is all black, so the
+	// next isolation axis is how GLideN64 does depth on this GPU.
+	int diagDepthMode{};
+	// w-diag A/B: HW presentation path, applied at content load.
+	// 0 = hwFbo(texture) + readback pixmap (current default),
+	// 1 = external texture direct (no readback; isolates the
+	// readback/pixmap leg), 2 = hwFbo(renderbuffer) + readback
+	// (isolates the texture color attachment / swizzle / sampler
+	// state of the default framebuffer GLideN64 blits into).
+	// v-diag ruled out depth handling (all 3 modes identical), so
+	// the next axis is the presentation/default-FBO path itself.
+	int diagPresentMode{};
+	// x-diag A/B: GLideN64 option preset, applied at content load.
+	// w-diag ruled out presentation (all 3 modes identical missing
+	// geometry) and every core option is already pinned to the
+	// RetroArch default, so isolate option groups that only some
+	// scenes exercise: 0 = defaults, 1 = no FB emulation / RDRAM
+	// copies, 2 = no shader-storage / texture caches,
+	// 3 = 320x240 output size. y-diag: preset 1 restored most
+	// geometry on device (a small part still missing), so add
+	// FB-on isolations: 4 = no color copy, 5 = color copy Sync,
+	// 6 = no depth copy, 7 = no color/depth copy.
+	// z-diag: device testing proved CopyColorToRDRAM (Async and
+	// Sync alike) is what destroys most geometry, and preset 4
+	// (FB on, color copy Off, depth copy Software) restores it,
+	// so preset 4 is the new default. Presets 8-13 build on it
+	// to isolate the remaining missing pieces (Peach face /
+	// dialog in Mario 64, white-square text in Ocarina):
+	// 8 = + copy color from RDRAM, 9 = + copy aux to RDRAM,
+	// 10 = no shader/texture cache, 11 = 320x240 output,
+	// 12 = texrect correction, 13 = stripped backgrounds.
+	// Presets 2/3 now also keep the color copy off so they test
+	// their axis on top of the working base instead of the
+	// broken one.
+	int diagGlidePreset{4};
+	// aa-diag A/B: GL state isolation strategy at core entry,
+	// applied on reload. z-diag ruled out every preset axis for
+	// the remaining Peach face/dialog missing piece, so the
+	// remaining suspect is the interaction between GLideN64's
+	// color-copy pass and this frontend's per-frame full
+	// snapshot/restore (RetroArch does neither the readback nor
+	// the snapshot restore). 0 = full snapshot/restore (current
+	// default), 1 = neutral reset + hwFbo bind at entry
+	// (RetroArch/glsm-like), 2 = minimal entry (hwFbo bind +
+	// caps/masks only, textures/attribs left as imagine left
+	// them). Test 1/2 together with glide preset 0 (color copy
+	// Async): if geometry AND dialog appear, the snapshot
+	// restore was the culprit and color copy can stay on.
+	int diagIsolationMode{};
+	// frame presentation state, set during runFrame
+	EmuSystemTaskContext taskCtx{};
+	EmuVideo *video{};
+	EmuAudio *audio{};
+	bool framePresented{};
+	// software (Angrylion) frame copy for renderFramebuffer
+	static constexpr int maxFrameW{1280}, maxFrameH{960};
+	std::vector<uint32_t> frameBuff = std::vector<uint32_t>(size_t(maxFrameW) * maxFrameH);
+	WSize frameSize{640, 480};
+	double fps{60.};
+	FS::PathString systemDir; // real path for core system/save dirs
+	FS::PathString saveDir;
+	// SAVE_RAM (.srm) handling: the core exposes SRAM+EEPROM+FlashRAM
+	// +4 controller paks as one blob; save it whole, flush on change.
+	FileIO saveIO;
+	std::vector<uint8_t> saveSnapshot;
+	bool saveLoaded{};
+	// ---- HW rendering (GLideN64 via SET_HW_RENDER) ----
+	// The core renders into our FBO on imagine's GL thread:
+	// runFrame (emu thread) synchronously runs retro_run on the
+	// renderer thread via RendererTask::run(wait). The FBO texture
+	// is shown through EmuVideo's external-image opt-in.
+	retro_hw_render_callback hwRender{};
+	bool hwRenderRequested{}; // core asked for HW rendering at load
+	bool hwContextReady{}; // context_reset called on the GL thread
+	bool hwFailed{}; // unrecoverable HW setup problem, present black
+	bool hwFailNotified{}; // user already told about hwFailed
+	Gfx::Texture hwTexture{}; // core render target (owned here)
+	unsigned hwFbo{}; // GLuint, GL thread only
+	unsigned hwDepthRb{}; // GLuint depth renderbuffer, GL thread only
+	unsigned hwColorRb{}; // w-diag mode 2 color renderbuffer, GL thread only
+	WSize hwSize{}; // current FBO size
+	WSize hwFrameSize{640, 480}; // last size reported by video_cb
+	bool hwFrameValid{};
+	// readback buffers for HW frame present + screenshots (RGBA8888).
+	// EmuVideo uploads the presented pixmap asynchronously
+	// (vidImg.write async=true captures only the pointer), so a
+	// buffer being uploaded must not be overwritten by a later
+	// harvest. ak-diag: 2 -> 4 buffers, so a renderer lagging
+	// more than two presents cannot read a half-converted frame.
+	std::array<std::vector<uint8_t>, 4> readbackBuffs;
+	int readbackIdx{}; // buffer last presented (renderFramebuffer)
+	// cached renderer task (app lifetime) so closeSystem/state
+	// save-load can run core GL work on the GL thread
+	Gfx::RendererTask *rTask{};
+	// ---- af-diag: paraLLEl-RDP (Vulkan) diagnostic path ----
+	// Opaque Vulkan frontend state (struct defined in Main.cc;
+	// libvulkan is dlopen'd, no link dependency). vkActive is
+	// true only for a load that selected paraLLEl AND whose
+	// core asked for Vulkan HW rendering; every Vulkan branch
+	// keys off it so the Angrylion path is untouched.
+	void *vkState{};
+	bool vkActive{};
+	bool vkReady{}; // instance/device/queue created, interface available
+	std::string diagVkStatus{"(paraLLEl not selected)"};
+	int diagVkSetImageCount{};
+	int diagVkReadbackOk{};
+	int diagVkReadbackFail{};
+	int diagVkLastWidth{};
+	int diagVkLastHeight{};
+	int diagVkLastFormat{-1};
+	// ag-diag: async readback ring presentation stats
+	int diagVkHarvested{}; // frames presented from the ring
+	int diagVkFenceWaits{}; // blocking waits for the oldest slot
+	int diagVkFencePollHits{}; // oldest slot already signalled
+	int diagVkInFlight{}; // ring slots submitted, not yet presented
+	int diagVkPresentDelay{}; // frames between submit and present
+	bool diagVkStagingCached{};
+	bool diagVkStagingCoherent{};
+	// ai-diag: paraLLEl frame-time breakdown. Averages in the
+	// report separate core.run (CPU + synchronous RDP queueing)
+	// from frontend readback waits/conversion, so a slow title
+	// can be attributed without guessing.
+	int diagVkPollMisses{};
+	int diagVkShortWaits{}; // aw-diag: bounded 0.5ms waits on poll miss
+	int diagVkShortWaitHits{}; // aw-diag: short waits that landed the frame
+	int diagVkWaitSyncCalls{};
+	int diagVkMemoryType{-1};
+	unsigned diagVkMemoryFlags{};
+	double diagVkCoreRunMsTotal{};
+	double diagVkCaptureMsTotal{};
+	double diagVkFenceWaitMsTotal{};
+	double diagVkConvertMsTotal{};
+	double diagVkWaitSyncMsTotal{};
+	// aj-diag: pacing stability. Frame interval is measured
+	// between runFrame starts on the paraLLEl path; coreRun
+	// variance separates core cost from present jitter.
+	int diagVkDroppedStale{}; // ready frames dropped to resync delay
+	int diagVkUnchangedPresents{}; // runCoreVulkan with no new picture
+	int diagVkFrameIntervalCount{};
+	double diagVkFrameIntervalMsTotal{};
+	double diagVkFrameIntervalMsSqTotal{};
+	double diagVkFrameIntervalMsMax{};
+	int diagVkFrameIntervalOver20{};
+	int diagVkFrameIntervalOver25{};
+	double diagVkCoreRunMsSqTotal{};
+	double diagVkCoreRunMsMax{};
+	double diagVkLastFrameStartSec{};
+	// ak-diag: trimmed stats. Menu/pause/state-save stops
+	// (aj Mario report: coreRun max 1954ms, session speed
+	// 37.8% including ~58s stopped) poisoned the averages.
+	// Samples over 50ms are counted as excluded, not averaged;
+	// frame interval is drawn-to-drawn (skip frames run inside
+	// the same vsync callback and are counted separately, so
+	// catch-up bursts are visible as drawn/skip ratio).
+	int diagVkDrawnFrames{};
+	int diagVkSkipFrames{};
+	int diagVkIntervalTrimCount{};
+	double diagVkIntervalTrimMsTotal{};
+	double diagVkIntervalTrimMsSqTotal{};
+	double diagVkIntervalTrimMsMax{};
+	int diagVkIntervalTrimOver20{};
+	int diagVkIntervalTrimOver25{};
+	int diagVkIntervalExcluded{};
+	std::array<int, 5> diagVkIntervalHist{}; // <=17, <=20, <=25, <=34, <=50ms
+	int diagVkCoreRunTrimCount{};
+	double diagVkCoreRunTrimMsTotal{};
+	double diagVkCoreRunTrimMsSqTotal{};
+	double diagVkCoreRunTrimMsMax{};
+	int diagVkCoreRunExcluded{};
+	int diagVkWorkTrimCount{};
+	double diagVkWorkTrimMsTotal{};
+	double diagVkWorkTrimMsSqTotal{};
+	double diagVkWorkTrimMsMax{};
+	int diagVkWorkExcluded{};
+	double diagVkAudioFlushMsTotal{};
+	double diagVkAudioFlushMsMax{};
+	// az-diag: coreRun internal breakdown, measured only from
+	// the frontend side. retro_run is opaque, but every
+	// callback the core makes into the frontend (environ,
+	// video, audio, input, Vulkan interface) is a visible
+	// boundary: time inside a callback is frontend work,
+	// time between callback end and the next callback start
+	// is core-internal (CPU/RSP/RDP submission/GPU waits the
+	// core does itself). Categories: 0 env, 1 video,
+	// 2 audio, 3 input, 4 vkIface (set_image/cmd/signal/
+	// sync-index), 5 waitSync, 6 lockQueue. Per-frame temps
+	// are committed only for trimmed frames (coreMs <= 50)
+	// so menu/pause stops cannot poison the averages; a
+	// slow-frame subset (coreMs > 14) is kept separately so
+	// dip frames can be compared against the average frame.
+	bool diagAzInCoreRun{};
+	int64_t diagAzMarkNs{}; // core start / last callback end
+	bool diagAzSeenCallback{};
+	std::array<double, 7> diagAzFrameCbMs{};
+	std::array<int, 7> diagAzFrameCbCount{};
+	double diagAzFrameFirstGapMs{};
+	double diagAzFrameInternalGapMs{};
+	double diagAzFrameLongestGapMs{};
+	int diagAzFrameGapCount{};
+	int diagAzFrames{};
+	int diagAzCallbackFrames{};
+	std::array<double, 7> diagAzCbMsTotal{};
+	std::array<long long, 7> diagAzCbCount{};
+	std::array<double, 7> diagAzCbMsMax{};
+	double diagAzFirstGapMsTotal{};
+	double diagAzInternalGapMsTotal{};
+	double diagAzTailGapMsTotal{};
+	double diagAzLongestGapMsTotal{};
+	double diagAzLongestGapMsMax{};
+	long long diagAzGapCountTotal{};
+	int diagAzSlowFrames{};
+	double diagAzSlowCoreMsTotal{};
+	std::array<double, 7> diagAzSlowCbMsTotal{};
+	double diagAzSlowFirstGapMsTotal{};
+	double diagAzSlowInternalGapMsTotal{};
+	double diagAzSlowTailGapMsTotal{};
+	double diagAzSlowLongestGapMsTotal{};
+	uint64_t diagVkLastHarvestedSeq{};
+	int diagVkSeqGapFrames{};
+	// ao-diag: direct GL interop present stats / probe result.
+	bool diagVkDirectActive{}; // direct slots live this session
+	int diagVkDirectSubmitted{};
+	int diagVkDirectPresented{};
+	int diagVkDirectDropped{};
+	int diagVkDirectWaits{};
+	double diagVkDirectWaitMsTotal{}; // ap-diag: blocking fence time
+	int diagVkDirectSlots{}; // ap-diag: live direct ring size
+	int diagVkDirectPollHits{};
+	int diagVkDirectPollMisses{};
+	std::string diagVkDirectProbe{"(not probed)"};
+	std::string diagVkDirectFallback{"(none)"};
+	// audio produced during retro_run on the GL thread is buffered
+	// here and written to EmuAudio on the emu thread afterwards,
+	// keeping EmuAudio single-writer as in the other apps
+	std::vector<int16_t> audioBuff;
+	int pixelFormat{1}; // retro_pixel_format, XRGB8888 by default
+	int diagFrameCount{}; // diagnostic build: frames since load
+	int diagHwNonblackPct{-1}; // m-diag: last FBO non-black %, -1 = unsampled
+	// r-diag: presented / near-black presented / not-presented run
+	// counts, to tell blank-VI black swaps apart from real flicker
+	int diagPresentedFrames{};
+	int diagBlackFrames{};
+	int diagUnpresentedRuns{};
+	// s-diag: NULL (dupe) video_cb count and held single
+	// near-black frames; see GET_CAN_DUPE / captureHwFrameIfNeeded
+	int diagDupeFrames{};
+	int diagBlackHeld{};
+	int diagBlackStreakMax{}; // t-diag: longest near-black run seen
+	int blackStreak{};
+	bool lastPresentedNonblack{};
+	int blackHeldStreak{};
+	bool diagHwToastPending{}; // m-diag: stats sampled on GL thread, toast from emu thread
+	std::atomic<int> diagStage{}; // e-diag watchdog stage (see Main.cc)
+	bool coreStarted{}; // retro_run called at least once (serialize/unserialize refuse before that)
+	// ax-diag: autosave restore arrives before the first frame
+	// (launchSystem -> AutosaveManager::load -> readState), when
+	// the core still refuses unserialize. Stash it here and apply
+	// right after the first core.run in runFrame.
+	std::vector<uint8_t> pendingAutostate;
+	std::string diagAutostateStatus{"(none)"};
+	size_t diagAutostateSize{};
+	int diagStateSaveOk{}, diagStateSaveFail{};
+	int diagStateLoadOk{}, diagStateLoadFail{};
+	// u-diag: effective speed / audio production and last-session
+	// preservation. The t report was generated after the game had
+	// ended and the next load had already zeroed the counters, so
+	// the useful session statistics were lost.
+	double coreSampleRate{};
+	std::string diagSessionContent;
+	bool diagSessionAngrylion{};
+	int diagSessionRendererMode{}; // af-diag: applied renderer of the session
+	int diagSessionRspMode{}; // ad-diag: Parallel, matches rspMode default
+	int diagSessionCpuMode{}; // bt: applied CPU (0 dynarec, 1 cached interpreter)
+	bool diagSessionHomebrew{}; // bt: Auto homebrew detection result
+	// ac-diag: true only while loadContent is inside core
+	// init/load_game, so envCallback can breadcrumb the
+	// load-time environ calls (SET_HW_RENDER, plugin option
+	// values, pixel format) without logging per frame.
+	bool diagInCoreLoad{};
+	// ac-diag: SET_HW_RENDER refused in ab left no trace in
+	// the report (hwRenderRequested stays false on purpose:
+	// setting it would enter the dormant HW path). Record the
+	// refusal separately so the report can tell "core never
+	// asked" apart from "asked and was refused".
+	bool diagHwRenderRefused{};
+	int diagHwRenderType{-1};
+	int diagSessionViOverlayMode{};
+	int diagSessionThreadMode{}; // ae-diag
+	bool diagSessionDisableExtraMem{}; // ae-diag
+	bool diagSessionGlStateRestore{true};
+	int diagSessionDepthMode{};
+	int diagSessionPresentMode{};
+	int diagSessionGlidePreset{};
+	int diagSessionIsolationMode{};
+	double diagWindowStartSec{};
+	double diagSessionStartSec{};
+	int diagWindowFrames{};
+	long long diagWindowAudioFrames{};
+	double diagSpeedFps{};
+	double diagSpeedPct{};
+	double diagAudioFramesPerSec{};
+	double diagSessionElapsedSec{};
+	double diagSessionFps{};
+	double diagSessionSpeedPct{};
+	double diagSessionAudioFramesPerSec{};
+	long long diagAudioFramesTotal{};
+	int diagAudioFramesLast{};
+	int diagAudioFramesMax{};
+	int diagAudioZeroRuns{};
+	// v-diag audio isolation: speed is ~101% on device, so the
+	// distortion is not underproduction. Track clipping in the
+	// core output, zero-audio runs after startup, and how full
+	// the EmuAudio ring buffer gets before each write (a full
+	// buffer makes writeFrames thin the chunk by nearest-neighbour
+	// resampling, which is audible as distortion).
+	long long diagAudioZeroRunsLate{};
+	long long diagAudioClippedSamples{};
+	int diagAudioPeak{};
+	int diagAudioBufferFillMaxPct{};
+	int diagAudioBufferCapacityFrames{};
+	// w-diag: writes that would have overrun the ring buffer
+	// (writeFrames thins those by nearest-neighbour resampling)
+	// and frames dropped by the trim-to-free policy instead.
+	long long diagAudioOverrunWrites{};
+	long long diagAudioDroppedFrames{};
+	// ar-diag: audio pop ("butsu") isolation/mitigation.
+	// Pops line up with (a) overrun splices: dropping the
+	// oldest excess frames joins two unrelated waveforms
+	// with a hard discontinuity, and (b) underrun gaps when
+	// a speed dip starves the ring buffer, then audio
+	// resumes at full amplitude. Track both, plus the
+	// buffer fill extremes, and count the crossfades /
+	// silence inserts applied in runFrame.
+	long long diagAudioSpliceFades{};
+	long long diagAudioUnderrunSuspects{};
+	long long diagAudioSilenceInserted{};
+	int diagAudioBufferFillMinPct{-1};
+	int diagAudioBufferFillLastPct{-1};
+	int16_t audioPrevSample[2]{};
+	bool audioPrevValid{};
+	// as-diag: dynamic rate control state/stats. The ring
+	// sits near full at ~100.8% speed, so overrun splices
+	// recur every fraction of a second; gently resampling
+	// each chunk by the fill error keeps the buffer near
+	// its target instead of dropping frames in bursts.
+	std::vector<int16_t> audioDrcBuff;
+	double audioDrcRatio{1.};
+	long long diagAudioDrcChunks{};
+	long long diagAudioDrcFramesDelta{}; // out - in, signed
+	int diagAudioDrcRatioMinPermille{1000};
+	int diagAudioDrcRatioMaxPermille{1000};
+	int diagLastSessionFrames{}; // frames in preserved summary
+	std::string diagGlErrInfo; // first GL error stage this frame
+	std::string diagLastSessionSummary;
+	static constexpr SystemLogger log{"BitN64"};
+
+	N64System(ApplicationContext ctx):
+		EmuSystem{ctx} {}
+
+	void ensureCoreLoaded();
+	std::string diagSessionSummary(const char *why) const;
+	void presentFrame(const void *data, unsigned width, unsigned height, size_t pitch);
+	// HW path helpers; the GL ones must run on the renderer thread
+	void runCoreOnGLThread(EmuVideo &video);
+	void ensureHwTexture(EmuVideo &video);
+	bool coreStateOp(bool isLoad, std::span<uint8_t> buff);
+	void setupHwContextInGL();
+	void destroyHwContextInGL(bool callContextDestroy);
+	void restoreGlStateInGL();
+	bool captureHwFrameIfNeeded(EmuVideo &video);
+	// af-diag paraLLEl-RDP helpers (Main.cc). Probe runs before
+	// load_game; context creation runs from the negotiation
+	// environ call inside load_game; capture/present runs on
+	// the emu thread after retro_run (CPU readback spike).
+	bool probeVulkanForDiag();
+	bool createVulkanContextForDiag();
+	void destroyVulkanContextForDiag();
+	void runCoreVulkan(EmuVideo &video);
+	// ao-diag: 0 = no new picture, 1 = readback pixmap ready
+	// in readbackBuffs[readbackIdx], 2 = direct GL texture
+	// already set as the external image.
+	int captureVulkanFrame(EmuVideo &video, bool submitCurrent);
+
+	// required API functions
+	void loadContent(IO&, EmuSystemCreateParams, OnLoadProgressDelegate);
+	[[gnu::hot]] void runFrame(EmuSystemTaskContext, EmuVideo*, EmuAudio*);
+	FS::FileString stateFilename(int slot, std::string_view name) const;
+	std::string_view stateFilenameExt() const { return ".sta"; }
+	size_t stateSize();
+	void readState(EmuApp&, std::span<uint8_t> buff);
+	size_t writeState(std::span<uint8_t> buff, SaveStateFlags);
+	bool readConfig(ConfigType, MapIO&, unsigned key);
+	void writeConfig(ConfigType, FileIO&);
+	void reset(EmuApp&, ResetMode mode);
+	void clearInputBuffers() { padBits = {}; latchedBits = {}; latchPolls = {}; touchAnalog = {}; physAnalog = {}; }
+	void handleInputAction(EmuApp*, InputAction);
+	void handleAnalogStickInput(KeyInfo key, float x, float y);
+	bool handleAnalogAxisInput(int player, Input::AxisId axis, float value);
+	FrameRate frameRate() const { return FrameRate{fps}; }
+	void configAudioRate(FrameRate outputFrameRate, int outputRate);
+
+	// optional API functions
+	void closeSystem();
+	void loadBackupMemory(EmuApp&);
+	void onFlushBackupMemory(EmuApp&, BackupMemoryDirtyFlags);
+	WallClockTimePoint backupMemoryLastWriteTime(const EmuApp&) const;
+	void renderFramebuffer(EmuVideo&);
+	bool resetSessionOptions(EmuApp&) { return true; }
+	void onOptionsLoaded();
+};
+
+export using MainSystem = N64System;
+
+class N64App final: public EmuApp
+{
+public:
+	N64App(ApplicationInitParams initParams, ApplicationContext& ctx):
+		EmuApp{initParams, ctx}, system_{ctx} {}
+	auto& system(this auto&& self) { return self.system_; }
+
+private:
+	N64System system_;
+};
+
+export using MainApp = N64App;
+
+}

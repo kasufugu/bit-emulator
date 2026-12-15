@@ -61,5 +61,6 @@ target_sources(
 	vcontrols/VControllerButton.cc
 	vcontrols/VControllerButtonGroup.cc
 	vcontrols/VControllerDPad.cc
+	vcontrols/VControllerAnalogStick.cc
 	vcontrols/VControllerKeyboard.cc
 )

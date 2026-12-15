@@ -60,6 +60,7 @@ static void updateTexture(const EmuApp &app, VControllerElement &e, Gfx::Rendere
 	e.visit(overloaded
 	{
 		[&](VControllerDPad& dpad){ dpad.setImage(task, app.asset(AppMeta::vControllerAssetDesc(KeyInfo{0})), fanQuadIdxs); },
+		[&](VControllerAnalogStick& stick){ stick.setImage(task, app.asset(AppMeta::vControllerAssetDesc(stick.config.key))); },
 		[&](VControllerButtonGroup &grp)
 		{
 			for(auto &btn : grp.buttons)
@@ -118,6 +119,7 @@ static void setSize(VControllerElement &elem, int sizePx, Gfx::Renderer &r)
 	elem.visit(overloaded
 	{
 		[&](VControllerDPad &dpad){ dpad.setSize(r, makeEvenRoundedUp(int(sizePx * 2.5f))); },
+		[&](VControllerAnalogStick &stick){ stick.setSize(makeEvenRoundedUp(int(sizePx * 2.5f))); },
 		[&](VControllerButtonGroup &grp){ grp.setButtonSize(sizePx); },
 		[&](VControllerUIButtonGroup &grp){ grp.setButtonSize(sizePx); },
 	});
@@ -138,6 +140,15 @@ void VController::applyButtonSize()
 
 void VController::resetInput()
 {
+	for(auto &[pointerId, elem] : stickPointers)
+	{
+		if(elem && elem->analogStick())
+		{
+			elem->analogStick()->resetKnob();
+			system().handleAnalogStickInput(elem->analogStick()->config.key, 0.f, 0.f);
+		}
+		elem = nullptr;
+	}
 	for(auto &e : dragTracker.stateList())
 	{
 		for(auto &vBtn : e.data)
@@ -255,6 +266,52 @@ KeyInfo VController::keyboardKeyFromPointer(const Input::MotionEvent &e)
 bool VController::pointerInputEvent(const Input::MotionEvent &e, WindowRect gameRect)
 {
 	assume(e.isPointer());
+	// analog stick capture: a pointer that starts on a stick stays with
+	// it (even outside its bounds) until released, reporting x/y
+	if(gamepadIsActive() && !isInKeyboardMode())
+	{
+		for(auto &[pointerId, elem] : stickPointers)
+		{
+			if(elem && pointerId == e.pointerId())
+			{
+				auto *stick = elem->analogStick();
+				if(e.released() || e.canceled())
+				{
+					stick->resetKnob();
+					system().handleAnalogStickInput(stick->config.key, 0.f, 0.f);
+					elem = nullptr;
+				}
+				else
+				{
+					auto [x, y] = stick->updateFromPos(e.pos());
+					system().handleAnalogStickInput(stick->config.key, x, y);
+				}
+				return true;
+			}
+		}
+		if(e.pushed())
+		{
+			for(auto &gpElem : gpElements)
+			{
+				auto *stick = gpElem.analogStick();
+				if(!stick || gpElem.state == VControllerState::OFF || !stick->overlaps(e.pos()))
+					continue;
+				for(auto &[pointerId, elem] : stickPointers)
+				{
+					if(!elem)
+					{
+						pointerId = e.pointerId();
+						elem = &gpElem;
+						auto [x, y] = stick->updateFromPos(e.pos());
+						system().handleAnalogStickInput(stick->config.key, x, y);
+						if(vibrateOnTouchInput())
+							app().vibrationManager.vibrate(Milliseconds{32});
+						return true;
+					}
+				}
+			}
+		}
+	}
 	if(e.pushed() || e.released())
 	{
 		for(const auto &grp: uiElements)
@@ -369,6 +426,7 @@ void VController::draw(Gfx::RendererCommands &__restrict__ cmds, bool showHidden
 		auto elementIsEnabled = [&](const VControllerElement &e)
 		{
 			return !((e.buttonGroup() && gamepadDisabledFlags.buttons) ||
+				(e.analogStick() && gamepadDisabledFlags.buttons) ||
 				(e.dPad() && gamepadDisabledFlags.dpad));
 		};
 		auto activeElements = gpElements | std::views::filter(elementIsEnabled);
@@ -647,6 +705,15 @@ static bool readVControllerElement(InputManager &mgr, MapIO &io, std::vector<VCo
 		config.validate(mgr);
 		elems.emplace_back(std::in_place_type<VControllerDPad>, std::move(config));
 	}
+	else if(elemType == 2 && !readingUIElems)
+	{
+		VControllerAnalogStick::Config config;
+		io.read(config.key);
+		config.origin = _2DOrigin::unpack(io.get<_2DOrigin::PackedType>());
+		io.read(config.visualizeBounds);
+		config.validate(mgr);
+		elems.emplace_back(std::in_place_type<VControllerAnalogStick>, std::move(config));
+	}
 	else
 	{
 		log.error("bad VControllerElement type from config");
@@ -719,7 +786,7 @@ bool VController::readConfig(EmuApp &app, MapIO &io, unsigned key)
 
 static void writeToConfig(const VControllerElement &e, FileIO &io)
 {
-	io.put(e.dPad() ? int8_t(1) : int8_t(0));
+	io.put(e.dPad() ? int8_t(1) : e.analogStick() ? int8_t(2) : int8_t(0));
 	e.visit(overloaded
 	{
 		[&](const VControllerButtonGroup &e)
@@ -748,6 +815,12 @@ static void writeToConfig(const VControllerElement &e, FileIO &io)
 			io.put(config.diagonalSensitivity);
 			io.put(config.deadzoneMM100x);
 			io.put(config.visualizeBounds);
+		},
+		[&](const VControllerAnalogStick &e)
+		{
+			io.put(e.config.key);
+			io.put(e.config.origin.pack());
+			io.put(e.config.visualizeBounds);
 		},
 	});
 	io.put(e.layoutPos[0].pos);
@@ -853,11 +926,41 @@ void VController::configure(Window &win, Gfx::Renderer &renderer, const Gfx::Gly
 	}
 	else
 	{
-		for(auto &e : gpElements)
+		// A saved layout from before analog stick support has no stick
+		// elements even though the system declares them; reset to the
+		// default groups so the sticks (and the current default layout)
+		// appear instead of being silently missing.
+		bool declaresStick = std::ranges::any_of(AppMeta::inputDeviceDesc(0).components,
+			[](const InputComponentDesc &c){ return c.type == InputComponent::analogStick && !c.flags.altConfig; });
+		bool hasStick = std::ranges::any_of(gpElements,
+			[](const VControllerElement &e){ return e.analogStick() != nullptr; });
+		// A saved layout from before a component's default row size
+		// changed (e.g. BitPS triggers going from a 2-high column to a
+		// single row so the landscape stack fits the screen) keeps the
+		// old grouping; reset once so the new default applies.
+		bool declaresWidePair = std::ranges::any_of(AppMeta::inputDeviceDesc(0).components,
+			[](const InputComponentDesc &c)
+			{
+				return !c.flags.altConfig && c.flags.rowSize > 1 && c.keyCodes.size() == 2;
+			});
+		bool hasNarrowPair = std::ranges::any_of(gpElements,
+			[](const VControllerElement &e)
+			{
+				return e.buttonGroup() && e.buttonGroup()->buttons.size() == 2 && e.rowSize() == 1;
+			});
+		if((declaresStick && !hasStick) || (declaresWidePair && hasNarrowPair))
 		{
-			update(e);
-			if(e.dPad()) e.dPad()->updateBoundingAreaGfx(renderer);
-		};
+			log.info("saved touch layout predates current default groups, resetting to defaults");
+			resetEmulatedDeviceGroups();
+		}
+		else
+		{
+			for(auto &e : gpElements)
+			{
+				update(e);
+				if(e.dPad()) e.dPad()->updateBoundingAreaGfx(renderer);
+			};
+		}
 	}
 	setInputPlayer(0);
 }
@@ -1026,6 +1129,9 @@ VControllerElement &VController::add(std::vector<VControllerElement> &elems, Inp
 			case InputComponent::dPad:
 				assume(c.keyCodes.size() == 4);
 				return elems.emplace_back(std::in_place_type<VControllerDPad>, std::span<const KeyInfo, 4>{c.keyCodes.data(), 4});
+			case InputComponent::analogStick:
+				assume(c.keyCodes.size() == 1);
+				return elems.emplace_back(std::in_place_type<VControllerAnalogStick>, c.keyCodes[0], c.layoutOrigin);
 			case InputComponent::button:
 			case InputComponent::trigger:
 			{

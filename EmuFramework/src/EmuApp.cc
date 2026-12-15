@@ -982,7 +982,9 @@ std::unique_ptr<YesNoAlertView> EmuApp::makeCloseContentView()
 			.onYes = [this]
 			{
 				closeSystem(); // pops any System Actions views in the stack
-				viewController().popModalViews();
+				// Return to the main menu (home), not the file picker /
+				// recent content view the content was launched from.
+				viewController().popToRoot();
 				return false;
 			}
 		});

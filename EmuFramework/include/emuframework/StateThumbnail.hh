@@ -47,7 +47,12 @@ FS::PathString contentThumbnailPath(CStringView contentPath);
 // Scale/convert/compress pix and write it to path. Only called once per
 // state save, never in the per-frame path. Returns false on any failure;
 // callers must not let that affect the state save itself.
-bool writeStateThumbnail(ApplicationContext ctx, PixmapView pix, CStringView path);
+// displayAspectRatio is the aspect the frame is shown at on screen; frame
+// pixels are not necessarily square (e.g. Saturn hi-res modes are 704px
+// wide but displayed at 4:3), so the thumbnail is resampled to that
+// aspect instead of keeping the raw pixel dimensions. 0 keeps raw aspect.
+bool writeStateThumbnail(ApplicationContext ctx, PixmapView pix, CStringView path,
+	float displayAspectRatio = 0.f);
 
 // Read and decode a thumbnail into a texture. Returns an empty texture if
 // the file is missing or invalid (e.g. states saved before thumbnails

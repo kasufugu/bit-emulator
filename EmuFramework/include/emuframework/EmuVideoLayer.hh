@@ -90,6 +90,11 @@ private:
 	VideoImageEffect userEffect;
 	Gfx::ITexQuads quad;
 	Gfx::TextureSpan texture;
+	// span whose bounds are baked into quad's UVs; draw() rewrites
+	// the quad when the current span differs (HW-rendering systems
+	// switch between a V-flipped external texture and a normal
+	// pixmap readback between place() calls)
+	Gfx::TextureSpan quadTextureSpan;
 	WindowRect contentRect_;
 	Gfx::Vec3 brightness{1.f, 1.f, 1.f};
 	Gfx::Vec3 brightnessSrgb{1.f, 1.f, 1.f};

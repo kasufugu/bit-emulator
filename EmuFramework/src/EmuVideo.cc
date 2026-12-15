@@ -160,8 +160,17 @@ void EmuVideo::finishFrame(EmuSystemTaskContext taskCtx, PixmapView pix)
 	postFrameFinished(taskCtx);
 }
 
+bool EmuVideo::captureExternalFrame(EmuSystemTaskContext taskCtx, PixmapView pix)
+{
+	if(!screenshotNextFrame)
+		return false;
+	doScreenshot(taskCtx, pix);
+	return true;
+}
+
 void EmuVideo::clear()
 {
+	externalImage = {}; // HW-rendering texture is owned by the system
 	thumbnailPath.clear(); // don't let a pending capture land on the next content
 	contentThumbnailPath.clear();
 	if(!vidImg)
@@ -197,16 +206,27 @@ void EmuVideo::cancelPendingContentThumbnail()
 void EmuVideo::doScreenshot(EmuSystemTaskContext taskCtx, PixmapView pix)
 {
 	screenshotNextFrame = false;
+	// Thumbnails should look like the game on screen, not like its raw
+	// framebuffer: use the system's original aspect (plus its line/
+	// overscan/widescreen correction), independent of the user's current
+	// stretch/fill setting. Guarded so a capture with no content loaded
+	// falls back to the raw pixel aspect.
+	float thumbAspect = 0.f;
+	if(system().hasContent())
+	{
+		thumbAspect = float(app().defaultVideoAspectRatio() *
+			system().videoAspectRatioScale());
+	}
 	if(!thumbnailPath.empty())
 	{
-		writeStateThumbnail(appContext(), pix, thumbnailPath);
+		writeStateThumbnail(appContext(), pix, thumbnailPath, thumbAspect);
 		thumbnailPath.clear();
 	}
 	if(!contentThumbnailPath.empty())
 	{
 		// failure (e.g. read-only ROM folder) is silent by design:
 		// the list views just fall back to text-only for this game
-		writeStateThumbnail(appContext(), pix, contentThumbnailPath);
+		writeStateThumbnail(appContext(), pix, contentThumbnailPath, thumbAspect);
 		contentThumbnailPath.clear();
 	}
 	if(!screenshotWanted)

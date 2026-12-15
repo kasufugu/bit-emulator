@@ -144,6 +144,19 @@ bool EmuSystem::onPointerInputEnd(const Input::MotionEvent &e, Input::DragTracke
 	return {};
 }
 
+void EmuSystem::handleAnalogStickInput(KeyInfo key, float x, float y)
+{
+	if(&MainSystem::handleAnalogStickInput != &EmuSystem::handleAnalogStickInput)
+		static_cast<MainSystem*>(this)->handleAnalogStickInput(key, x, y);
+}
+
+bool EmuSystem::handleAnalogAxisInput(int player, Input::AxisId axis, float value)
+{
+	if(&MainSystem::handleAnalogAxisInput != &EmuSystem::handleAnalogAxisInput)
+		return static_cast<MainSystem*>(this)->handleAnalogAxisInput(player, axis, value);
+	return false;
+}
+
 bool EmuSystem::onVideoRenderFormatChange(EmuVideo &video, IG::PixelFormat fmt)
 {
 	if(&MainSystem::onVideoRenderFormatChange != &EmuSystem::onVideoRenderFormatChange)

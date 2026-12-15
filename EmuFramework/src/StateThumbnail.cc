@@ -50,14 +50,33 @@ FS::PathString contentThumbnailPath(CStringView contentPath)
 	return path;
 }
 
-bool writeStateThumbnail(ApplicationContext ctx, PixmapView pix, CStringView path)
+bool writeStateThumbnail(ApplicationContext ctx, PixmapView pix, CStringView path,
+	float displayAspectRatio)
 {
 	if(!pix || pix.w() <= 0 || pix.h() <= 0)
 		return false;
 	try
 	{
 		int dstW = std::min(pix.w(), maxThumbWidth);
-		int dstH = std::max(1, pix.h() * dstW / pix.w());
+		int dstH;
+		if(displayAspectRatio > 0.f && std::isfinite(displayAspectRatio))
+		{
+			// Resample to the on-screen aspect: hi-res modes (e.g. Saturn
+			// 704x224) would otherwise be stored/displayed stretched wide,
+			// and interlaced weave frames (e.g. 320x448) stretched tall.
+			dstH = int(std::lround(dstW / displayAspectRatio));
+			if(dstH > maxThumbWidth)
+			{
+				dstH = maxThumbWidth;
+				dstW = int(std::lround(dstH * displayAspectRatio));
+			}
+			dstW = std::clamp(dstW, 1, maxThumbWidth);
+			dstH = std::clamp(dstH, 1, maxThumbWidth);
+		}
+		else
+		{
+			dstH = std::max(1, pix.h() * dstW / pix.w());
+		}
 		MemPixmap dst{{{dstW, dstH}, PixelFmtRGB565}};
 		if(dstW == pix.w() && dstH == pix.h())
 		{

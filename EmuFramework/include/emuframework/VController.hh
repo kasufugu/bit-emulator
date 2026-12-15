@@ -140,6 +140,62 @@ public:
 	void updateBoundingAreaGfx(Gfx::Renderer &);
 };
 
+// Touch analog stick: a round base with a draggable knob. Reports
+// x/y in [-1, 1] through EmuSystem::handleAnalogStickInput using the
+// configured KeyInfo (codes[0] identifies the stick, flags.deviceId
+// the player). Size/alpha/placement follow the other touch elements.
+class VControllerAnalogStick
+{
+public:
+	struct Config
+	{
+		KeyInfo key{};
+		_2DOrigin origin{LB2DO};
+		bool visualizeBounds{};
+
+		void validate(const InputManager &);
+	};
+
+	constexpr VControllerAnalogStick() = default;
+	constexpr VControllerAnalogStick(KeyInfo key, _2DOrigin origin):
+		config{.key = key, .origin = origin} {}
+	constexpr VControllerAnalogStick(const Config &config): config{config} {}
+	void setImage(Gfx::RendererTask &, Gfx::TextureSpan);
+	void drawButtons(Gfx::RendererCommands &__restrict__) const;
+	void drawBounds(Gfx::RendererCommands &__restrict__) const;
+	WRect bounds() const { return baseArea; }
+	WRect realBounds() const { return baseArea; }
+	void setPos(WPt pos, WRect viewBounds);
+	void setSize(int sizeInPixels);
+	bool overlaps(WPt pos) const { return baseArea.overlaps(pos); }
+	// update knob from a touch position, returns the reported x/y
+	std::pair<float, float> updateFromPos(WPt pos);
+	void resetKnob();
+	std::string name(const InputManager &mgr) const;
+	void transposeKeysForPlayer(const InputManager &, int player);
+	void setAlpha(float alpha);
+	void setShowBounds(bool on) { config.visualizeBounds = on; }
+	bool showBounds() const { return config.visualizeBounds; }
+
+	static size_t configSize()
+	{
+		return sizeof(Config::key) + sizeof(_2DOrigin::PackedType)
+			+ sizeof(Config::visualizeBounds);
+	}
+
+protected:
+	Gfx::ILitTexQuads spriteQuads;
+	Gfx::TextureSpan tex;
+	WRect baseArea{};
+	WPt knobOffset{};
+	float alpha{};
+	bool active{};
+
+	void updateSprite();
+public:
+	Config config;
+};
+
 class VControllerKeyboard
 {
 public:
@@ -378,7 +434,7 @@ public:
 	LayoutConfig layout{};
 };
 
-using VControllerElementVariant = std::variant<VControllerButtonGroup, VControllerUIButtonGroup, VControllerDPad>;
+using VControllerElementVariant = std::variant<VControllerButtonGroup, VControllerUIButtonGroup, VControllerDPad, VControllerAnalogStick>;
 
 class VControllerElement : public VControllerElementVariant, public AddVisit
 {
@@ -390,6 +446,7 @@ public:
 	VControllerState state{VControllerState::SHOWN};
 
 	constexpr auto dPad(this auto&& self) { return std::get_if<VControllerDPad>(&self); }
+	constexpr auto analogStick(this auto&& self) { return std::get_if<VControllerAnalogStick>(&self); }
 	constexpr auto buttonGroup(this auto&& self) { return std::get_if<VControllerButtonGroup>(&self); }
 	constexpr auto uiButtonGroup(this auto&& self) { return std::get_if<VControllerUIButtonGroup>(&self); }
 
@@ -442,6 +499,7 @@ public:
 		{
 			[&](VControllerDPad &e){ e.setShowBounds(r, on); },
 			[&](VControllerButtonGroup &e){ e.setShowBounds(on); },
+			[&](VControllerAnalogStick &e){ e.setShowBounds(on); },
 			[](auto&){}
 		});
 	}
@@ -451,6 +509,7 @@ public:
 		return visit(overloaded
 		{
 			[&](const VControllerDPad&){ return LB2DO; },
+			[&](const VControllerAnalogStick &e){ return e.config.origin; },
 			[](auto &e){ return e.layout.origin; }
 		});
 	}
@@ -659,6 +718,8 @@ private:
 	std::span<const KeyCode> disabledKeys{};
 	float alphaF{};
 	Input::DragTracker<std::array<KeyInfo, 2>> dragTracker{};
+	// pointers currently captured by an analog stick element
+	std::array<std::pair<Input::PointerId, VControllerElement*>, 4> stickPointers{};
 	int16_t defaultButtonSize{};
 	int16_t btnSize{};
 	bool showOnTouchInput_ = true;

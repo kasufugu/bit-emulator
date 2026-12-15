@@ -255,6 +255,73 @@ private:
 	}
 };
 
+class AnalogStickElementConfigView : public TableView, public EmuAppHelper
+{
+public:
+	AnalogStickElementConfigView(ViewAttachParams attach, TouchConfigView &confView_, VController &vCtrl_, VControllerElement &elem_):
+		TableView{"Edit Analog Stick", attach, item},
+		vCtrl{vCtrl_},
+		elem{elem_},
+		confView{confView_},
+		stateItems
+		{
+			{ctrlStateStr[0], attach, {.id = VControllerState::OFF}},
+			{ctrlStateStr[1], attach, {.id = VControllerState::SHOWN}},
+			{ctrlStateStr[2], attach, {.id = VControllerState::HIDDEN}},
+		},
+		state
+		{
+			"State", attach,
+			MenuId{elem.state},
+			stateItems,
+			{
+				.defaultItemOnSelect = [this](TextMenuItem &item)
+				{
+					elem.state = VControllerState(item.id.val);
+					vCtrl.place();
+				}
+			},
+		},
+		remove
+		{
+			"Remove This Stick", attach,
+			[this](const Input::Event &e)
+			{
+				pushAndShowModal(makeView<YesNoAlertView>("Really remove this stick?",
+					YesNoAlertView::Delegates
+					{
+						.onYes = [this]
+						{
+							vCtrl.remove(elem);
+							vCtrl.place();
+							confView.reloadItems();
+							dismiss();
+						}
+					}), e);
+			}
+		} {}
+
+	void draw(Gfx::RendererCommands &__restrict__ cmds, ViewDrawParams) const final
+	{
+		vCtrl.draw(cmds, elem, true);
+		TableView::draw(cmds);
+	}
+
+	void onShow() final
+	{
+		vCtrl.applyButtonAlpha(.75);
+	}
+
+private:
+	VController &vCtrl;
+	VControllerElement &elem;
+	TouchConfigView &confView;
+	TextMenuItem stateItems[3];
+	MultiChoiceMenuItem state;
+	TextMenuItem remove;
+	std::array<MenuItem*, 2> item{&state, &remove};
+};
+
 class ButtonElementConfigView : public TableView, public EmuAppHelper
 {
 public:
@@ -415,6 +482,7 @@ public:
 		},
 		spaceItems
 		{
+			{"0mm", attach, {.id = 0}},
 			{"1mm", attach, {.id = 1}},
 			{"2mm", attach, {.id = 2}},
 			{"3mm", attach, {.id = 3}},
@@ -636,7 +704,7 @@ private:
 	MultiChoiceMenuItem state;
 	TextMenuItem rowSizeItems[5];
 	MultiChoiceMenuItem rowSize;
-	TextMenuItem spaceItems[5];
+	TextMenuItem spaceItems[6];
 	MultiChoiceMenuItem space;
 	TextMenuItem staggerItems[6];
 	MultiChoiceMenuItem stagger;
@@ -1028,6 +1096,7 @@ void TouchConfigView::reloadItems()
 				elem.visit(overloaded
 				{
 					[&](VControllerDPad &){ pushAndShow(makeView<DPadElementConfigView>(*this, vController, elem), e); },
+					[&](VControllerAnalogStick &){ pushAndShow(makeView<AnalogStickElementConfigView>(*this, vController, elem), e); },
 					[&](VControllerButtonGroup &){ pushAndShow(makeView<ButtonGroupElementConfigView>(*this, vController, elem), e); },
 					[](auto &){}
 				});

@@ -131,6 +131,7 @@ void EmuVideoLayer::place(WindowRect viewRect, WindowRect displayRect, EmuInputV
 		}
 		contentRect_.fitIn(displayRect);
 		quad.write(0, {.bounds = contentRect_.as<int16_t>(), .textureSpan = texture, .rotation = rotation});
+		quadTextureSpan = texture;
 		//log.info("placed game rect at pixels {}:{}:{}:{}", contentRect_.x, contentRect_.y, contentRect_.x2, contentRect_.y2);
 	}
 	placeOverlay();
@@ -138,8 +139,29 @@ void EmuVideoLayer::place(WindowRect viewRect, WindowRect displayRect, EmuInputV
 
 void EmuVideoLayer::draw(Gfx::RendererCommands &cmds)
 {
+	// HW-rendering opt-in: the external image can be set/cleared by
+	// the system between draws; re-read the span so it takes effect
+	// without waiting for a format change. No-op for other apps
+	// (imageSpan() returns the pixmap buffer they already display).
+	if(!effects.size())
+		texture = video.imageSpan();
 	if(!texture)
 		return;
+	// The quad UVs are baked from the span at place() time, but a
+	// HW-rendering system can switch spans between layouts (e.g.
+	// V-flipped external texture while the core runs, normal
+	// pixmap for readback present). Rewrite the quad when the
+	// span changed so the baked UVs match what is drawn; without
+	// this the readback frame is flipped a second time and shows
+	// upside down. No-op when the span is unchanged (all other
+	// apps, and steady-state HW rendering).
+	if(contentRect_.xSize() > 0 && contentRect_.ySize() > 0
+		&& (texture.texturePtr != quadTextureSpan.texturePtr
+			|| texture.bounds != quadTextureSpan.bounds))
+	{
+		quad.write(0, {.bounds = contentRect_.as<int16_t>(), .textureSpan = texture, .rotation = rotation});
+		quadTextureSpan = texture;
+	}
 	using namespace Gfx;
 	bool srgbOutput = srgbColorSpace();
 	auto c = srgbOutput ? brightnessSrgb : brightness;
@@ -148,7 +170,7 @@ void EmuVideoLayer::draw(Gfx::RendererCommands &cmds)
 	if(effects.size())
 	{
 		cmds.setDither(false);
-		TextureSpan srcTex = video.image();
+		TextureSpan srcTex = video.imageSpan();
 		for(auto &ePtr : effects)
 		{
 			auto &e = *ePtr;
@@ -279,6 +301,7 @@ void EmuVideoLayer::setRotation(Rotation r)
 {
 	rotation = r;
 	quad.write(0, {.bounds = contentRect_.as<int16_t>(), .textureSpan = texture, .rotation = rotation});
+	quadTextureSpan = texture;
 	placeOverlay();
 }
 
@@ -348,7 +371,7 @@ void EmuVideoLayer::updateSprite()
 	}
 	else
 	{
-		texture = video.image();
+		texture = video.imageSpan();
 		video.setSampler(samplerConfig());
 	}
 }

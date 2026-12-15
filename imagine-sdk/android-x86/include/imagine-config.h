@@ -1,0 +1,1 @@
+#define IMAGINE_VERSION_BASE "1.2.2"

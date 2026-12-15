@@ -76,6 +76,25 @@ public:
 	void cancelPendingContentThumbnail();
 	bool isExternalTexture() const;
 	Gfx::PixmapBufferTexture& image();
+	// Opt-in for HW-rendering cores (e.g. BitN64): display an
+	// externally-owned GL texture (the core's render target) instead
+	// of the pixmap buffer. The pixmap buffer still defines the
+	// video size/format via setFormat. Pass an empty span to revert
+	// to the pixmap buffer. Other apps never set this.
+	void setExternalImage(Gfx::TextureSpan span) { externalImage = span; }
+	bool hasExternalImage() const { return bool(externalImage); }
+	Gfx::TextureSpan imageSpan() const
+	{
+		return externalImage ? externalImage : static_cast<Gfx::TextureSpan>(vidImg);
+	}
+	// HW-rendering counterpart of the screenshot branch in
+	// finishFrame: if a screenshot/thumbnail capture is pending,
+	// consume it with the supplied readback pixmap. Returns true
+	// when a capture was pending.
+	bool captureExternalFrame(EmuSystemTaskContext, PixmapView);
+	// HW-rendering systems check this before readback so the
+	// glReadPixels cost is only paid on capture frames
+	bool hasPendingCapture() const { return screenshotNextFrame; }
 	Gfx::Renderer& renderer() const;
 	ApplicationContext appContext() const;
 	WSize size() const;
@@ -92,6 +111,7 @@ public:
 protected:
 	Gfx::RendererTask* rTask{};
 	Gfx::PixmapBufferTexture vidImg;
+	Gfx::TextureSpan externalImage{}; // HW-rendering opt-in, see setExternalImage
 	PixelFormat renderFmt;
 	Gfx::TextureBufferMode bufferMode{};
 	bool screenshotNextFrame{};

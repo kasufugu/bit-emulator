@@ -73,6 +73,17 @@ bool EmuInputView::inputEvent(const Input::Event& e, ViewInputEventParams)
 	{
 		[&](const Input::MotionEvent &motionEv)
 		{
+			if(motionEv.isJoystick())
+			{
+				auto *dev = motionEv.device();
+				if(!dev)
+					return false;
+				int player = inputDevData(*dev).devConf.sessionConfig(app().inputManager).player;
+				if(player < 0)
+					player = 0; // multi-player device: analog goes to player 1
+				return app().system().handleAnalogAxisInput(player,
+					Input::AxisId(motionEv.metaKeyBits()), motionEv.posF().x);
+			}
 			if(!motionEv.isPointer())
 				return false;
 			return vController->pointerInputEvent(motionEv, videoLayer->contentRect());

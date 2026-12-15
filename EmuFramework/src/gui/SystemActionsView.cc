@@ -45,7 +45,7 @@ struct TouchPresetDef { int16_t size; uint8_t alpha; };
 static constexpr TouchPresetDef touchPresetDefs[]
 {
 	{850, 127},  // Standard: 8.5mm, 50%
-	{1200, 127}, // Large: 12mm, 50%
+	{1050, 127}, // Large: 10.5mm, 50% (was 12mm; overlapped on many-button systems)
 	{650, 127},  // Compact: 6.5mm, 50%
 	{850, 63},   // Subtle: 8.5mm, 25%
 	{850, 229},  // Solid: 8.5mm, 90%
