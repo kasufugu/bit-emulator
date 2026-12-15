@@ -23,7 +23,7 @@ import std;
 namespace EmuEx
 {
 
-const std::string_view AppMeta::creditsViewStr{CREDITS_INFO_STRING "(c) 2026\nKasuFugu Family\n\nEmulator core:\nMupen64Plus-Next\n(GLideN64 / Angrylion)\n(GPLv2)\n\nFrontend based on\nEmuFramework by\nRobert Broglia\nwww.explusalpha.com"};
+const std::string_view AppMeta::creditsViewStr{CREDITS_INFO_STRING "(c) 2026\nBitEmulator\n(KasuFugu Family)\n\nEmulator core:\nMupen64Plus-Next\n(GLideN64 / Angrylion)\n(GPLv2)\n\nFrontend based on\nEmuFramework by\nRobert Broglia\nwww.explusalpha.com"};
 const std::string_view AppMeta::configFilename{"N64Emu.config"};
 // Mupen64Plus-Next outputs a fixed 44100Hz (same situation as
 // BitPS); without forcing, the framework would drain the buffer
