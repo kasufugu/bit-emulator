@@ -312,6 +312,44 @@ FS::AssetDirectoryIterator ApplicationContext::openAssetDirectory(CStringView pa
 	return forEachInDirectory(uri, del, flags);
 }
 
+[[gnu::weak]] std::string ApplicationContext::createChildDirectoryUri(
+	CStringView parentUri, CStringView name) const
+{
+	auto uri = std::string{FS::uriString(parentUri, name)};
+	return FS::create_directory(uri) ? uri : std::string{};
+}
+
+[[gnu::weak]] std::string ApplicationContext::createChildFileUri(
+	CStringView parentUri, CStringView name) const
+{
+	auto uri = std::string{FS::uriString(parentUri, name)};
+	auto file = FileIO{uri, OpenFlags::testNewFile()};
+	return file ? uri : std::string{};
+}
+
+[[gnu::weak]] bool ApplicationContext::writeFileUri(CStringView uri,
+	std::span<const uint8_t> data) const
+{
+	auto file = FileIO{uri, OpenFlags::testNewFile()};
+	if(!file)
+		return false;
+	size_t written = 0;
+	while(written < data.size())
+	{
+		auto result = file.write(data.subspan(written));
+		if(result.bytes <= 0)
+			return false;
+		written += size_t(result.bytes);
+	}
+	return true;
+}
+
+[[gnu::weak]] int64_t ApplicationContext::fileUriSize(CStringView uri) const
+{
+	auto status = FS::status(uri);
+	return status.type() == FS::file_type::regular ? int64_t(status.size()) : -1;
+}
+
 const InputDeviceContainer &ApplicationContext::inputDevices() const
 {
 	return application().inputDevices();

@@ -23,22 +23,41 @@
 #include <imagine/util/container/ArrayList.hh>
 #endif
 #ifndef IG_USE_MODULE_STD
+#include <string>
 #include <string_view>
+#include <vector>
 #endif
 
 namespace EmuEx
 {
+
+class BackupOptionView : public TableView, public EmuAppHelper
+{
+public:
+	BackupOptionView(ViewAttachParams attach);
+
+protected:
+	TextMenuItem backupPath;
+	TextMenuItem backupNow;
+	TextMenuItem restoreNow;
+	BoolMenuItem autoBackup;
+	TextMenuItem savesFolderInfo;
+	StaticArrayList<MenuItem*, 5> item;
+};
 
 class FilePathOptionView : public TableView, public EmuAppHelper
 {
 public:
 	FilePathOptionView(ViewAttachParams attach, bool customMenu = false);
 	void loadStockItems();
+	void loadPathItems();
+	void loadBackupItems();
 
 protected:
 	TextMenuItem savePath;
 	TextMenuItem screenshotPath;
-	StaticArrayList<MenuItem*, 7> item;
+	TextMenuItem backupMenu;
+	StaticArrayList<MenuItem*, 10> item;
 
 	void onSavePathChange(std::string_view path);
 };

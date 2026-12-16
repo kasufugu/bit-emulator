@@ -228,6 +228,7 @@ public:
 	void loadBackupMemory(EmuApp&);
 	void onFlushBackupMemory(EmuApp&, BackupMemoryDirtyFlags);
 	WallClockTimePoint backupMemoryLastWriteTime(const EmuApp&) const;
+	bool backupMemoryExists(const EmuApp&) const;
 	bool onPointerInputStart(const Input::MotionEvent&, Input::DragTrackerState, WindowRect gameRect);
 	bool onPointerInputEnd(const Input::MotionEvent&, Input::DragTrackerState, WindowRect gameRect);
 	VideoSystem videoSystem() const;

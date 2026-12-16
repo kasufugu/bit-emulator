@@ -28,6 +28,7 @@
 #include <android/configuration.h>
 #ifndef IG_USE_MODULE_STD
 #include <optional>
+#include <span>
 #include <string>
 #include <utility>
 #include <variant>
@@ -96,6 +97,11 @@ public:
 	bool createDirectoryUri(JNIEnv *, jobject baseActivity, CStringView uri) const;
 	bool forEachInDirectoryUri(JNIEnv *, jobject baseActivity, CStringView uri, DirectoryEntryDelegate,
 		FS::DirOpenFlags) const;
+	std::string createChildDocumentUri(JNIEnv *, jobject baseActivity, CStringView parentUri,
+		CStringView name, bool isDir) const;
+	bool writeFileUri(JNIEnv *, jobject baseActivity, CStringView uri,
+		std::span<const uint8_t> data) const;
+	int64_t fileUriSize(JNIEnv *, jobject baseActivity, CStringView uri) const;
 	std::string formatDateAndTime(JNIEnv *, jclass baseActivityClass, WallClockTimePoint timeSinceEpoch);
 
 	// Input system functions
@@ -160,6 +166,9 @@ private:
 	JNI::InstMethod<jboolean(jlong, jstring)> listUriFiles;
 	JNI::InstMethod<jboolean(jstring)> createDirUri;
 	JNI::InstMethod<jboolean(jstring, jstring)> renameUri;
+	JNI::InstMethod<jstring(jstring, jstring, jboolean)> jCreateChildDocumentUri;
+	JNI::InstMethod<jboolean(jstring, jbyteArray)> jWriteUriBytes;
+	JNI::InstMethod<jlong(jstring)> jUriSize;
 	JNI::ClassMethod<jstring(jlong)> jFormatDateTime;
 	std::variant<InputDeviceListenerImpl, INotifyImpl> inputDeviceChangeImpl;
 	SystemOrientationChangedDelegate onSystemOrientationChanged;
@@ -194,6 +203,7 @@ private:
 	void processInputWithHasEvents(AInputQueue *);
 	void processInputCommon(AInputQueue *inputQueue, AInputEvent* event);
 	void handleDocumentIntentResult(ApplicationContext, const char* uri, const char* name);
+	void handleDocumentPickerCancelled(ApplicationContext);
 };
 
 using ApplicationImpl = AndroidApplication;

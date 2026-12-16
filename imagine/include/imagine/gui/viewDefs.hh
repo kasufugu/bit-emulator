@@ -26,7 +26,12 @@
 namespace IG::ViewDefs
 {
 
-inline constexpr bool needsBackControlDefault = !Config::envIsAndroid;
+// Back arrow in the title bar is shown by default on every platform,
+// including Android: relying on the system back gesture/button alone
+// made it unclear how to leave Options sub-screens. Users can still
+// turn it off ("Title Back Navigation"); an explicitly saved setting
+// is preserved, only the unset default changed.
+inline constexpr bool needsBackControlDefault = true;
 inline constexpr bool needsBackControlIsMutable = !Config::envIsIOS;
 inline constexpr auto imageSamplerConfig = Gfx::SamplerConfigs::nearestMipClamp;
 

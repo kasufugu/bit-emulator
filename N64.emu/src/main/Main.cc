@@ -44,6 +44,33 @@ namespace EmuEx
 extern "C++" std::string_view EmuSystem::shortSystemName() const { return "N64"; }
 extern "C++" std::string_view EmuSystem::systemName() const { return "Nintendo 64"; }
 
+// See system.ccm: free/Pro share this binary, so Pro-only
+// features (Resolution 2x/4x) key off the Android process
+// name, which is the package name optionally followed by a
+// ":process" suffix. Cached after the first read; a failed
+// read counts as free so the gate fails closed.
+bool isProPackage()
+{
+	static int cached{-1};
+	if(cached >= 0)
+		return cached;
+	cached = 0;
+	if(FILE *f = std::fopen("/proc/self/cmdline", "rb"))
+	{
+		char buff[256]{};
+		size_t n = std::fread(buff, 1, sizeof(buff) - 1, f);
+		std::fclose(f);
+		if(n)
+		{
+			std::string_view name{buff, std::strlen(buff)};
+			if(auto colon = name.find(':'); colon != std::string_view::npos)
+				name = name.substr(0, colon);
+			cached = name == "app.bitn64pro.android";
+		}
+	}
+	return cached;
+}
+
 namespace
 {
 
@@ -243,6 +270,14 @@ const char *vkPresentLabel(int mode)
 // factors are therefore 2x/4x/8x for Upscaling 1x/2x/4x.
 const char *vkEffectiveUpscaleValue(int upscaleMode, int ssaaMode)
 {
+	// Resolution 2x/4x and SSAA are Pro-only; clamp here
+	// as well as in readConfig and the menu so no path
+	// can apply either in the free package.
+	if(!isProPackage())
+	{
+		upscaleMode = 0;
+		ssaaMode = 0;
+	}
 	if(ssaaMode != 1)
 		return vkUpscaleValue(upscaleMode);
 	return upscaleMode == 2 ? "8x" : upscaleMode == 1 ? "4x" : "2x";
@@ -1572,7 +1607,7 @@ bool envCallbackInner(unsigned cmd, void *data)
 				{"mupen64plus-parallel-rdp-synchronous", gN64->vkRdpSyncMode == 1 ? "True" : "False"},
 				{"mupen64plus-parallel-rdp-upscaling", vkEffectiveUpscaleValue(gN64->vkUpscaleMode, gN64->vkSsaaMode)},
 				{"mupen64plus-parallel-rdp-super-sampled-read-back", "False"},
-				{"mupen64plus-parallel-rdp-downscaling", gN64->vkSsaaMode == 1 ? "1/2" : "disable"},
+				{"mupen64plus-parallel-rdp-downscaling", gN64->vkSsaaMode == 1 && isProPackage() ? "1/2" : "disable"},
 				{"mupen64plus-parallel-rdp-overscan", "0"},
 				// bc-diag: VI filters individually. Unpinned,
 				// the core enabled all five; pin each to its
@@ -7089,7 +7124,11 @@ bool N64System::readConfig(ConfigType type, MapIO &io, unsigned key)
 				int v{};
 				bool ok = readOptionValue(io, v);
 				// am-diag: 0 = 1x native default, 1 = 2x, 2 = 4x.
-				vkUpscaleMode = v >= 0 && v <= 2 ? v : 0;
+				// 2x/4x are Pro-only: a value saved by an older
+				// free build (or copied from Pro) is forced back
+				// to 1x here, so the menu also shows 1x and the
+				// next config write drops the key entirely.
+				vkUpscaleMode = v >= 1 && v <= 2 && isProPackage() ? v : 0;
 				return ok;
 			}
 			case CFGKEY_TOUCH_LAYOUT:
@@ -7113,8 +7152,12 @@ bool N64System::readConfig(ConfigType type, MapIO &io, unsigned key)
 				int v{};
 				bool ok = readOptionValue(io, v);
 				// av-diag: only an explicit 1 enables SSAA;
-				// off is the default.
-				vkSsaaMode = v == 1 ? 1 : 0;
+				// off is the default. SSAA is Pro-only: a
+				// value saved by an older free build (or
+				// copied from Pro) is forced back to Off
+				// here, so the menu also shows Off and the
+				// next config write drops the key entirely.
+				vkSsaaMode = v == 1 && isProPackage() ? 1 : 0;
 				return ok;
 			}
 			case CFGKEY_VK_VI_FILTER:
@@ -7195,10 +7238,10 @@ void N64System::writeConfig(ConfigType type, FileIO &io)
 		writeOptionValueIfNotDefault(io, CFGKEY_RSP_MODE, rspMode, 0); // ad-diag: Parallel default
 		writeOptionValueIfNotDefault(io, CFGKEY_DISABLE_EXTRA_MEM, disableExtraMem, false);
 		writeOptionValueIfNotDefault(io, CFGKEY_CPU_MODE, cpuMode, 0); // bt: Auto default
-		writeOptionValueIfNotDefault(io, CFGKEY_VK_UPSCALE, vkUpscaleMode, 0); // aw-diag: Resolution, 1x native default
+		writeOptionValueIfNotDefault(io, CFGKEY_VK_UPSCALE, isProPackage() ? vkUpscaleMode : 0, 0); // aw-diag: Resolution, 1x native default; 2x/4x Pro-only, never persisted by the free package
 		// folded diagnostic switches (VI Overlay/Threads/Pacing/RDP Sync/Present) are not persisted
 		writeOptionValue(io, CFGKEY_TOUCH_LAYOUT, touchLayoutVersion); // an-diag: always persist migration marker
-		writeOptionValueIfNotDefault(io, CFGKEY_VK_SSAA, vkSsaaMode, 0); // av-diag: SSAA off default
+		writeOptionValueIfNotDefault(io, CFGKEY_VK_SSAA, isProPackage() ? vkSsaaMode : 0, 0); // av-diag: SSAA off default; Pro-only, never persisted by the free package
 		writeOptionValueIfNotDefault(io, CFGKEY_VK_VI_FILTER_MASK, vkViFilterMask, 31); // bc-diag: VI filters all on default
 		// depth mode intentionally not persisted (see readConfig)
 		// present mode intentionally not persisted (see readConfig)

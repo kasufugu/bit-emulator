@@ -631,11 +631,12 @@ class CustomFilePathOptionView : public FilePathOptionView, public MainAppHelper
 public:
 	CustomFilePathOptionView(ViewAttachParams attach): FilePathOptionView{attach, true}
 	{
-		loadStockItems();
+		loadPathItems();
 		item.emplace_back(&cheatsPath);
 		item.emplace_back(&patchesPath);
 		item.emplace_back(&palettesPath);
 		item.emplace_back(&fdsBios);
+		loadBackupItems();
 	}
 };
 

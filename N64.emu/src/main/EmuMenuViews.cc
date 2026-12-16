@@ -33,6 +33,7 @@ public:
 
 class CustomVideoOptionView : public VideoOptionView, public MainAppHelper
 {
+	using MainAppHelper::app;
 	using MainAppHelper::system;
 
 	TextMenuItem rendererItems[2]
@@ -57,11 +58,17 @@ class CustomVideoOptionView : public VideoOptionView, public MainAppHelper
 
 	TextHeadingMenuItem parallelHeading{"paraLLEl-RDP only", attachParams()};
 
+	// Resolution 2x/4x is Pro-only. The free package still
+	// lists them (labelled Pro) so the feature is discoverable,
+	// but selecting one only shows a message: returning false
+	// keeps the table view open and leaves the displayed
+	// selection at 1x (MenuItemTableView only calls
+	// setSelected/dismiss when the item handler returns true).
 	TextMenuItem resolutionItems[3]
 	{
 		{"1x native (default)", attachParams(), {.id = 0}},
-		{"2x (High-end)", attachParams(), {.id = 1}},
-		{"4x (High-end)", attachParams(), {.id = 2}},
+		{isProPackage() ? "2x (High-end)" : "2x (Pro, High-end)", attachParams(), {.id = 1}},
+		{isProPackage() ? "4x (High-end)" : "4x (Pro, High-end)", attachParams(), {.id = 2}},
 	};
 
 	MultiChoiceMenuItem resolution
@@ -70,17 +77,27 @@ class CustomVideoOptionView : public VideoOptionView, public MainAppHelper
 		MenuId{system().vkUpscaleMode},
 		resolutionItems,
 		{
-			.defaultItemOnSelect = [this](TextMenuItem &item, const Input::Event &)
+			.defaultItemOnSelect = [this](TextMenuItem &item, const Input::Event &) -> bool
 			{
+				if(item.id.val != 0 && !isProPackage())
+				{
+					app().postMessage(4, false, "2x/4x resolution is available in BitN64 Pro");
+					return false;
+				}
 				system().vkUpscaleMode = int(item.id.val);
+				return true;
 			}
 		}
 	};
 
+	// SSAA is Pro-only like Resolution 2x/4x (it renders
+	// internally at 2x), with the same free-package
+	// behaviour: listed and labelled Pro, selecting it
+	// only shows a message and leaves the selection Off.
 	TextMenuItem ssaaItems[2]
 	{
 		{"Off (default)", attachParams(), {.id = 0}},
-		{"On (2x render, same output)", attachParams(), {.id = 1}},
+		{isProPackage() ? "On (2x render, same output)" : "On (Pro, 2x render, same output)", attachParams(), {.id = 1}},
 	};
 
 	MultiChoiceMenuItem ssaa
@@ -89,9 +106,15 @@ class CustomVideoOptionView : public VideoOptionView, public MainAppHelper
 		MenuId{system().vkSsaaMode},
 		ssaaItems,
 		{
-			.defaultItemOnSelect = [this](TextMenuItem &item, const Input::Event &)
+			.defaultItemOnSelect = [this](TextMenuItem &item, const Input::Event &) -> bool
 			{
+				if(item.id.val != 0 && !isProPackage())
+				{
+					app().postMessage(4, false, "SSAA is available in BitN64 Pro");
+					return false;
+				}
 				system().vkSsaaMode = int(item.id.val);
+				return true;
 			}
 		}
 	};

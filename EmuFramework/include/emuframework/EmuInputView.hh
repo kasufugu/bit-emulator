@@ -28,7 +28,6 @@ class VController;
 class EmuApp;
 class EmuVideoLayer;
 class EmuViewController;
-enum class AltSpeedMode;
 
 class EmuInputView : public View, public EmuAppHelper
 {
@@ -38,7 +37,14 @@ public:
 	void place() final;
 	void draw(Gfx::RendererCommands &__restrict__, ViewDrawParams p = {}) const final;
 	bool inputEvent(const Input::Event&, ViewInputEventParams p = {}) final;
-	void resetInput();
+	// Clears held input. Only when returning from the menu
+	// (keepLatchedAltSpeed) is a toggled alt speed mode kept and
+	// re-applied so fast-forward survives opening the menu; regaining
+	// focus or returning from the background clears it so emulation
+	// resumes at normal speed. A held alt speed key is never kept.
+	void resetInput(bool keepLatchedAltSpeed = false);
+	// Clears any alt speed mode including a toggled one (content closed).
+	void clearAltSpeedMode();
 	bool toggleAltSpeedMode(AltSpeedMode);
 	bool setAltSpeedMode(AltSpeedMode, bool on);
 	VController *activeVController() const { return vController; }
@@ -48,8 +54,17 @@ public:
 private:
 	VController *vController{};
 	EmuVideoLayer *videoLayer{};
+	AltSpeedMode speedMode{AltSpeedMode::fast};
 	bool speedToggleActive{};
+	// Alt speed was switched on with the toggle key (as opposed to a
+	// held key); it stays in effect across menu pauses only, until
+	// toggled off, focus is lost, the app is backgrounded, or the
+	// content is closed. Kept separate from
+	// speedMode so a held key can temporarily override it.
+	AltSpeedMode latchedSpeedMode{AltSpeedMode::fast};
+	bool speedModeLatched{};
 
+	void applyAltSpeedMode(AltSpeedMode, bool on);
 	void updateRunSpeed(AltSpeedMode);
 };
 

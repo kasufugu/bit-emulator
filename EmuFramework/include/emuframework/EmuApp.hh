@@ -29,6 +29,7 @@
 #include <emuframework/AssetManager.hh>
 #include <emuframework/InputManager.hh>
 #include <emuframework/AppMeta.hh>
+#include <emuframework/BackupFolder.hh>
 #ifndef IG_USE_MODULE_IMAGINE
 #include <imagine/input/inputDefs.hh>
 #include <imagine/input/android/MogaManager.hh>
@@ -50,9 +51,14 @@
 #include <imagine/util/enum.hh>
 #endif
 #ifndef IG_USE_MODULE_STD
+#include <atomic>
 #include <cstring>
+#include <functional>
+#include <map>
+#include <optional>
 #include <span>
 #include <string>
+#include <vector>
 #endif
 
 #ifndef IG_USE_MODULE_IMAGINE
@@ -123,6 +129,21 @@ public:
 	void promptSystemReloadDueToSetOption(ViewAttachParams, const Input::Event &, EmuSystemCreateParams params = {});
 	void pushAndShowModalView(std::unique_ptr<View> v, const Input::Event &);
 	void pushAndShowModalView(std::unique_ptr<View> v);
+	// Open only the system folder picker, without pushing any view
+	// underneath it. The picked folder is delivered to the delegate
+	// from the document-picked event; cancelling just clears the
+	// pending delegate on resume, leaving the opening screen as-is.
+	// Returns false when no system picker is available (caller falls
+	// back to the in-app FSPicker) or one is already pending.
+	using SystemDirectoryPickerDelegate =
+		std::function<void(CStringView path, std::string_view displayName)>;
+	bool showSystemDirectoryPicker(SystemDirectoryPickerDelegate);
+	// Display names captured when a folder was picked, keyed by
+	// path/URI, so folder labels (Saves/Screenshots/Cheats/Patches/
+	// Palettes/Backup/...) never query the SAF provider on the main
+	// thread or show an opaque document ID / "Selected Folder".
+	void rememberFolderDisplayName(std::string_view path, std::string_view displayName);
+	std::string_view folderDisplayName(std::string_view path) const;
 	void popModalViews();
 	void popMenuToRoot();
 	void showSystemActionsViewFromSystem(ViewAttachParams, const Input::Event &);
@@ -133,6 +154,59 @@ public:
 	void pauseEmulation();
 	void showUI(bool updateTopView = true);
 	void launchSystem(const Input::Event &);
+	// Backup folder (see BackupFolder.cc). Manual all-games backup /
+	// restore (Back Up Now / Restore in Options > File Paths > Backup)
+	// in both free and Pro, confirming before restore overwrites
+	// local files. Auto Backup (Pro-only, autoBackup option) backs up
+	// just the closing game on Close Content and when switching
+	// directly to another game; restore is always
+	// manual. The stored settings keys date from the earlier
+	// backup-folder prototype, so a folder picked there carries over.
+	bool backupFolderConfigured() const;
+	// contentName empty = all games (manual); set = that game only
+	// (Auto Backup). Captured before the content closes.
+	std::optional<BackupFolderJob> captureBackupFolderJob(
+		std::string_view contentName = {});
+	void startManualBackup(const Input::Event &,
+		BackupDirection direction = BackupDirection::Backup);
+	// Auto Backup entry point, called before closeSystem() from the
+	// Close Content confirmation and from createSystemWithMedia()
+	// when switching directly to another game (nextContentPath set;
+	// reopening the same game is skipped so the copy cannot race
+	// the new session's writes to the same files). No-op unless the
+	// option is on, this is the Pro package, a backup folder is
+	// set, and a game is loaded. Jobs queue and coalesce per game
+	// (see BackupFolder.cc); the copy runs on the worker thread
+	// after the content has closed, so closing/switching never
+	// waits on a slow cloud folder.
+	void autoBackupOnContentClose(std::string_view nextContentPath = {});
+private:
+	void launchSystemNow(const Input::Event &);
+	void runBackupFolderJobAsync(BackupFolderJob, bool allowLocalOverwrite,
+		BackupDirection, std::function<void(const BackupFolderResult &)> onDone);
+	void confirmAndRunBackupFolderJob(BackupFolderJob, const Input::Event &,
+		std::function<void(const BackupFolderResult &)> onDone,
+		bool offerReselect = false,
+		BackupDirection direction = BackupDirection::Backup);
+	// system folder picker to re-select the backup folder after it
+	// became inaccessible; on success the operation is retried
+	void reselectBackupFolder(const Input::Event &,
+		BackupDirection direction = BackupDirection::Backup);
+	// Auto Backup queue (main thread only): rapid game switching
+	// enqueues one job per game, a repeat of a still-pending game
+	// replaces its job, and jobs run one at a time so the status
+	// banner has a single owner for the whole batch.
+	void pumpAutoBackupQueue();
+	std::vector<BackupFolderJob> pendingAutoBackups;
+	bool autoBackupActive{};
+	bool autoBackupOwnsStatus{};
+	bool autoBackupBatchError{};
+	int autoBackupBatchDone{};
+	int autoBackupBatchCopied{};
+	int autoBackupBatchSkipped{};
+	std::string autoBackupLastDone;
+	SystemDirectoryPickerDelegate pendingSystemDirectoryPicker;
+public:
 	static bool hasArchiveExtension(std::string_view name);
 	void unpostMessage();
 	void printScreenshotResult(bool success);
@@ -338,6 +412,18 @@ public:
 	RecentContent recentContent;
 	FS::PathString contentSearchPath;
 	std::string userScreenshotPath;
+	std::string backupFolderPath;
+	// Folder name captured when the backup folder was picked, so the
+	// File Paths label never has to query the SAF provider (which
+	// can stall the main thread) or show an opaque document ID.
+	std::string backupFolderDisplayName;
+	std::map<std::string, std::string, std::less<>> folderDisplayNames;
+	// last resolved backup remote root, serialized as
+	// backupFolderPath \t shortSystemName \t contentName \t remoteRootUri;
+	// lets backup reuse the provider-assigned folder URI instead of
+	// finding it by listing the parent (see BackupFolderJob)
+	std::string backupFolderRemoteRootCache;
+	std::atomic_int backupFolderRunning{};
 	Property<PixelFormat, CFGKEY_RENDER_PIXEL_FORMAT,
 	{
 		.isValid = renderPixelFormatIsValid
@@ -437,6 +523,10 @@ public:
 	{
 		.defaultValue = true
 	}> confirmOverwriteState;
+	// Auto Backup on Close Content (Pro-only; the free package shows
+	// the toggle but cannot turn it on, and a saved On is ignored
+	// there, so the gate holds even if the config is carried over)
+	Property<bool, CFGKEY_AUTO_BACKUP> autoBackup;
 	Property<int8_t, CFGKEY_SAVE_STATE_SLOT,
 	{
 		.isValid = isValidWithMinMax<0, 9>

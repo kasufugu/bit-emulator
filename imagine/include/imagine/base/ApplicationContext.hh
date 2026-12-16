@@ -37,6 +37,7 @@
 #ifndef IG_USE_MODULE_STD
 #include <vector>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -192,6 +193,21 @@ public:
 	bool createDirectoryUri(CStringView uri) const;
 	bool removeDirectoryUri(CStringView uri) const;
 	bool forEachInDirectoryUri(CStringView uri, DirectoryEntryDelegate, FS::DirOpenFlags flags = {}) const;
+	// Create a child document under a directory URI and return its real
+	// URI (empty on failure). Unlike createDirectoryUri(), which takes a
+	// joined "<parent>/<name>" URI and discards the result, this keeps
+	// the URI the provider assigned; opaque-ID providers (Google Drive)
+	// cannot be addressed by string concatenation and may not show the
+	// new document in a listing right away.
+	std::string createChildDirectoryUri(CStringView parentUri, CStringView name) const;
+	std::string createChildFileUri(CStringView parentUri, CStringView name) const;
+	// Write the whole buffer to a document URI, truncating it. Goes
+	// through the platform stream API instead of a raw fd: cloud
+	// providers upload on stream close, and a detached fd loses that
+	// callback, leaving the file at 0 bytes.
+	bool writeFileUri(CStringView uri, std::span<const uint8_t> data) const;
+	// Size of a document URI in bytes, -1 when unknown
+	int64_t fileUriSize(CStringView uri) const;
 
 	// OS UI management (status & navigation bar)
 	void setSysUIStyle(SystemUIStyleFlags);

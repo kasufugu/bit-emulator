@@ -27,6 +27,7 @@ target_sources(
 	RecentContent.cc
 	RewindManager.cc
 	StateThumbnail.cc
+	BackupFolder.cc
 	ToggleInput.cc
 	TurboInput.cc
 	VideoImageEffect.cc

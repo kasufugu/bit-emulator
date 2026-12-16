@@ -106,6 +106,26 @@ void EmuApp::saveConfigFile(FileIO &io)
 	writeStringOptionValue(io, CFGKEY_LAST_DIR, contentSearchPath);
 	writeStringOptionValue(io, CFGKEY_SAVE_PATH, system().userSaveDirectory());
 	writeStringOptionValue(io, CFGKEY_SCREENSHOTS_PATH, userScreenshotPath);
+	writeStringOptionValue(io, CFGKEY_BACKUP_FOLDER_PATH, backupFolderPath);
+	writeStringOptionValue(io, CFGKEY_BACKUP_FOLDER_REMOTE_ROOT, backupFolderRemoteRootCache);
+	writeStringOptionValue(io, CFGKEY_BACKUP_FOLDER_DISPLAY_NAME, backupFolderDisplayName);
+	// never persisted by the free package (Auto Backup is Pro-only)
+	writeOptionValueIfNotDefault(io, CFGKEY_AUTO_BACKUP,
+		isProAppPackage() && autoBackup, false);
+	{
+		std::string serialized;
+		for(auto &[path, name] : folderDisplayNames)
+		{
+			if(path.find_first_of("\t\n") != std::string::npos ||
+				name.find_first_of("\t\n") != std::string::npos)
+				continue;
+			serialized += path;
+			serialized += '\t';
+			serialized += name;
+			serialized += '\n';
+		}
+		writeStringOptionValue(io, CFGKEY_FOLDER_DISPLAY_NAMES, serialized);
+	}
 	system().writeConfig(ConfigType::MAIN, io);
 	inputManager.writeCustomKeyConfigs(io);
 	inputManager.writeSavedInputDevices(appContext(), io);
@@ -232,6 +252,26 @@ EmuApp::ConfigParams EmuApp::loadConfigFile(ApplicationContext ctx)
 				case CFGKEY_SAVE_PATH:
 					return readStringOptionValue<FS::PathString>(io, [&](auto &&path){system().setUserSaveDirectory(path);});
 				case CFGKEY_SCREENSHOTS_PATH: return readStringOptionValue(io, userScreenshotPath);
+			case CFGKEY_BACKUP_FOLDER_PATH: return readStringOptionValue(io, backupFolderPath);
+		case CFGKEY_BACKUP_FOLDER_REMOTE_ROOT: return readStringOptionValue(io, backupFolderRemoteRootCache);
+			case CFGKEY_BACKUP_FOLDER_DISPLAY_NAME: return readStringOptionValue(io, backupFolderDisplayName);
+			case CFGKEY_AUTO_BACKUP:
+				// a saved On only takes effect in the Pro package
+				return readOptionValue<bool>(io,
+					[this](bool on) { autoBackup = on && isProAppPackage(); });
+			case CFGKEY_FOLDER_DISPLAY_NAMES:
+				return readStringOptionValue<std::string>(io, [&](std::string_view serialized)
+				{
+					while(serialized.size())
+					{
+						auto lineEnd = serialized.find('\n');
+						auto line = serialized.substr(0, lineEnd);
+						serialized = lineEnd == std::string_view::npos ?
+							std::string_view{} : serialized.substr(lineEnd + 1);
+						if(auto tab = line.find('\t'); tab != std::string_view::npos)
+							rememberFolderDisplayName(line.substr(0, tab), line.substr(tab + 1));
+					}
+				});
 				case CFGKEY_SHOW_BUNDLED_GAMES: return AppMeta::hasBundledGames() ? readOptionValue(io, showsBundledGames) : false;
 				case CFGKEY_WINDOW_PIXEL_FORMAT: return readOptionValue(io, pendingWindowDrawableConf.pixelFormat, windowPixelFormatIsValid);
 				case CFGKEY_VIDEO_COLOR_SPACE: return readOptionValue(io, pendingWindowDrawableConf.colorSpace, colorSpaceIsValid);

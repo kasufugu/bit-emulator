@@ -30,6 +30,8 @@
 namespace EmuEx
 {
 
+inline FS::FileString localPathDisplayName(std::string_view);
+
 class UserPathSelectView : public TableView, public EmuAppHelper
 {
 public:
@@ -41,18 +43,22 @@ public:
 			"Select Folder", attach,
 			[=](View &view, const Input::Event &e)
 			{
-				auto fPicker = view.makeView<FilePicker>(FSPicker::Mode::DIR, NameFilterFunc{}, e);
 				auto &thisView = asThis(view);
-				fPicker->setPath(thisView.searchDir, e);
-				fPicker->setOnSelectPath(
-					[=](FSPicker &picker, CStringView path, [[maybe_unused]] std::string_view, const Input::Event&)
+				// Only the system folder picker opens, with no view
+				// pushed underneath it; selection and cancel both
+				// land back on this screen.
+				FilePicker::selectDirectory(view.attachParams(), e,
+					thisView.useCustomDir ? std::string_view{thisView.customDir} : std::string_view{},
+					[=, &thisView](CStringView path, std::string_view displayName)
 					{
 						onPathChange(path);
-						picker.popTo();
-						picker.dismissPrevious();
-						picker.dismiss();
+						thisView.useCustomDir = true;
+						thisView.customDir = path;
+						thisView.currentFolder.compile(std::format(
+							"Current Folder: {}",
+							displayName.size() ? std::string{displayName} :
+							std::string{localPathDisplayName(path)}));
 					});
-				thisView.app().pushAndShowModalView(std::move(fPicker), e);
 			}
 		},
 		sameAsContent
@@ -73,24 +79,71 @@ public:
 				view.dismiss();
 			}
 		},
+		currentFolder
+		{
+			initialDir.empty() ? std::string{"Current Folder: Not Set"} :
+				std::format("Current Folder: {}",
+					[&]() -> std::string
+					{
+						if(auto name = EmuApp::get(attach.appContext()).folderDisplayName(initialDir);
+							name.size())
+							return std::string{name};
+						return std::string{localPathDisplayName(initialDir)};
+					}()),
+			attach, []() {}
+		},
 		searchDir{initialDir}
 	{
 		item.emplace_back(&selectFolder);
 		item.emplace_back(&sameAsContent);
 		item.emplace_back(&sameAsSaves);
+		item.emplace_back(&currentFolder);
 	};
 
 	void appendItem(TextMenuItem &i) { item.emplace_back(&i); }
+
+	// Pass the raw configured path (empty/token when unset) so Select
+	// Folder can tell a custom folder from a resolved default folder.
+	void setCustomDir(std::string_view path)
+	{
+		useCustomDir = true;
+		customDir = path == optionUserPathContentToken ? "" : path;
+	}
 
 protected:
 	TextMenuItem selectFolder;
 	TextMenuItem sameAsContent;
 	TextMenuItem sameAsSaves;
-	StaticArrayList<MenuItem*, 4> item;
+	TextMenuItem currentFolder;
+	StaticArrayList<MenuItem*, 5> item;
 	FS::PathString searchDir;
+	FS::PathString customDir;
+	bool useCustomDir{};
 
 	static UserPathSelectView &asThis(View &view) { return static_cast<UserPathSelectView&>(view); }
 };
+
+// Derive a folder display name locally from the path/URI string instead
+// of ctx.fileUriDisplayName(), which queries the SAF provider (Drive
+// etc.) synchronously on the main thread and can stall opening the
+// File Paths screen for seconds.
+inline FS::FileString localPathDisplayName(std::string_view pathStr)
+{
+	auto decoded = IG::decodeUri<FS::PathString>(pathStr);
+	std::string_view name{decoded};
+	if(auto pos = name.rfind('/'); pos != std::string_view::npos)
+		name = name.substr(pos + 1);
+	if(auto pos = name.rfind(':'); pos != std::string_view::npos)
+		name = name.substr(pos + 1);
+	if(name.empty())
+		return FS::FileString{decoded};
+	// Opaque provider document IDs (e.g. Drive tree URIs) are not
+	// folder names; never surface them in the UI. Callers that
+	// captured the real display name at pick time use that instead.
+	if(name.find_first_of("=;") != std::string_view::npos)
+		return FS::FileString{"Selected Folder"};
+	return FS::FileString{name};
+}
 
 inline FS::FileString userPathToDisplayName(ApplicationContext ctx, std::string_view userPathStr)
 {
@@ -98,8 +151,10 @@ inline FS::FileString userPathToDisplayName(ApplicationContext ctx, std::string_
 	{
 		if(userPathStr == optionUserPathContentToken)
 			return "Content Folder";
+		else if(auto name = EmuApp::get(ctx).folderDisplayName(userPathStr); name.size())
+			return FS::FileString{name};
 		else
-			return ctx.fileUriDisplayName(userPathStr);
+			return localPathDisplayName(userPathStr);
 	}
 	else
 	{

@@ -266,8 +266,16 @@ using InputDeviceContainer = std::vector<std::unique_ptr<Input::Device>>;
 
 // App events & delegates
 
-// Sent when another process or the system file picker requests opening a document
-struct DocumentPickerEvent{CStringView uri, displayName;};
+// Sent when another process or the system file picker requests opening a document.
+// source distinguishes a result of a system picker this app opened
+// (folder/file selection; must never be treated as an external
+// open-file request) and its cancellation, from an external VIEW intent.
+struct DocumentPickerEvent
+{
+	enum class Source: uint8_t {External, SystemPicker, SystemPickerCancelled};
+	CStringView uri, displayName;
+	Source source{Source::External};
+};
 
 // Sent when OS needs app to free any cached data
 struct FreeCachesEvent{bool running;};

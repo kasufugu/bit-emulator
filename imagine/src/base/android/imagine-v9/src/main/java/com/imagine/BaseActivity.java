@@ -76,6 +76,7 @@ public final class BaseActivity extends NativeActivity implements AudioManager.O
 		int devID, InputDevice dev, String name, int src, int kbType,
 		int jsAxisBits, int vendorProductId, boolean isPowerButton);
 	static native void uriPicked(long nativeUserData, String uri, String name);
+	static native void uriPickCancelled(long nativeUserData);
 	static native boolean uriFileListed(long nativeUserData, String uri, String name, boolean isDir);
 	private static final int commonUILayoutFlags = View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
 		| View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION;
@@ -334,8 +335,19 @@ public final class BaseActivity extends NativeActivity implements AudioManager.O
 		{
 			final ContentResolver resolver = getContentResolver();
 			final Uri uri = intent.getData();
-			final int takeFlags = Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION;
-			resolver.takePersistableUriPermission(uri, takeFlags);
+			// Take only the flags actually granted; asking for write
+			// when only read was granted throws SecurityException and
+			// would lose the selection entirely.
+			final int takeFlags = intent.getFlags() &
+				(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+			try
+			{
+				resolver.takePersistableUriPermission(uri, takeFlags);
+			}
+			catch(Exception e)
+			{
+				Log.i(logTag, "takePersistableUriPermission exception:" + e.toString());
+			}
 			final Uri dirUri = DocumentsContract.buildDocumentUriUsingTree(uri, DocumentsContract.getTreeDocumentId(uri));
 			final String displayName = ContentResolverUtils.uriDisplayName(resolver, dirUri);
 			uriPicked(activityResultNativeUserData, dirUri.toString(), displayName);
@@ -347,10 +359,31 @@ public final class BaseActivity extends NativeActivity implements AudioManager.O
 			// handles both ACTION_OPEN_DOCUMENT & ACTION_CREATE_DOCUMENT
 			final ContentResolver resolver = getContentResolver();
 			final Uri uri = intent.getData();
-			final int takeFlags = Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION;
-			resolver.takePersistableUriPermission(uri, takeFlags);
+			// Take only the flags actually granted; asking for write
+			// when only read was granted throws SecurityException and
+			// would lose the selection entirely.
+			final int takeFlags = intent.getFlags() &
+				(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+			try
+			{
+				resolver.takePersistableUriPermission(uri, takeFlags);
+			}
+			catch(Exception e)
+			{
+				Log.i(logTag, "takePersistableUriPermission exception:" + e.toString());
+			}
 			final String displayName = ContentResolverUtils.uriDisplayName(resolver, uri);
 			uriPicked(activityResultNativeUserData, uri.toString(), displayName);
+			activityResultNativeUserData = 0;
+		}
+		else if((requestCode == REQUEST_OPEN_DOCUMENT_TREE || requestCode == REQUEST_OPEN_DOCUMENT) &&
+			activityResultNativeUserData != 0)
+		{
+			// Picker was cancelled (or returned no data): notify native
+			// code so pending folder-selection state is cleared. Without
+			// this, native code cannot tell a cancel from a selection
+			// that has not been delivered yet.
+			uriPickCancelled(activityResultNativeUserData);
 			activityResultNativeUserData = 0;
 		}
 	}
@@ -731,7 +764,7 @@ public final class BaseActivity extends NativeActivity implements AudioManager.O
 		String t =  ContentResolverUtils.uriMimeType(getContentResolver(), uriStr);
 		if(t.isEmpty())
 			return -1; // not found
-		if(t.equals(DocumentsContract.Document.MIME_TYPE_DIR))
+		if(ContentResolverUtils.isDirMimeType(t))
 			return 2;
 		return 1; // regular file
 	}
@@ -762,5 +795,26 @@ public final class BaseActivity extends NativeActivity implements AudioManager.O
 		if(android.os.Build.VERSION.SDK_INT < 21)
 			return false;
 		return ContentResolverUtils.listUriFiles(getContentResolver(), nativeUserData, uriStr);
+	}
+
+	String createChildDocumentUri(String parentUriStr, String name, boolean isDir)
+	{
+		if(android.os.Build.VERSION.SDK_INT < 21)
+			return null;
+		return ContentResolverUtils.createChildDocument(getContentResolver(), parentUriStr, name, isDir);
+	}
+
+	boolean writeUriBytes(String uriStr, byte[] data)
+	{
+		if(android.os.Build.VERSION.SDK_INT < 19)
+			return false;
+		return ContentResolverUtils.writeUriBytes(getContentResolver(), uriStr, data);
+	}
+
+	long uriSize(String uriStr)
+	{
+		if(android.os.Build.VERSION.SDK_INT < 19)
+			return -1;
+		return ContentResolverUtils.uriSize(getContentResolver(), uriStr);
 	}
 }

@@ -16,8 +16,10 @@
 #include <emuframework/FilePathOptionView.hh>
 #include <emuframework/FilePicker.hh>
 #include <emuframework/UserPathSelectView.hh>
+#include <emuframework/BackupFolder.hh>
 import pathUtils;
 import imagine;
+import std;
 
 namespace EmuEx
 {
@@ -30,8 +32,10 @@ static FS::FileString savePathStrToDisplayName(ApplicationContext ctx, std::stri
 	{
 		if(savePathStr == optionSavePathDefaultToken)
 			return "App Folder";
+		else if(auto name = EmuApp::get(ctx).folderDisplayName(savePathStr); name.size())
+			return FS::FileString{name};
 		else
-			return ctx.fileUriDisplayName(savePathStr);
+			return localPathDisplayName(savePathStr);
 	}
 	else
 	{
@@ -49,6 +53,37 @@ static auto screenshotsMenuName(ApplicationContext ctx, std::string_view userPat
 	return std::format("Screenshots: {}", userPathToDisplayName(ctx, userPath));
 }
 
+// Display name captured at pick time (stored in config); deriving
+// it from the URI only works for path-like providers and querying
+// the provider here can stall the main thread for seconds.
+static auto backupFolderName(std::string_view backupPath, std::string_view displayName)
+{
+	if(displayName.size())
+		return std::string{displayName};
+	return std::string{localPathDisplayName(backupPath)};
+}
+
+static auto backupSavesFolderName(ApplicationContext ctx, const EmuSystem &system)
+{
+	if(system.userSaveDirectory().size())
+		return std::string{savePathStrToDisplayName(ctx, system.userSaveDirectory())};
+	if(system.contentSaveDirectory().size())
+	{
+		if(auto name = EmuApp::get(ctx).folderDisplayName(system.contentSaveDirectory()); name.size())
+			return std::string{name};
+		return std::string{localPathDisplayName(system.contentSaveDirectory())};
+	}
+	return std::string{"Content Folder"};
+}
+
+static auto backupMenuName(ApplicationContext, std::string_view backupPath,
+	std::string_view displayName)
+{
+	if(backupPath.empty())
+		return std::string{"Backup Folder: Not Set"};
+	return std::format("Backup Folder: {}", backupFolderName(backupPath, displayName));
+}
+
 FilePathOptionView::FilePathOptionView(ViewAttachParams attach, bool customMenu):
 	TableView{"File Path Options", attach, item},
 	savePath
@@ -56,16 +91,18 @@ FilePathOptionView::FilePathOptionView(ViewAttachParams attach, bool customMenu)
 		savesMenuName(appContext(), system().userSaveDirectory()), attach,
 		[this](const Input::Event &e)
 		{
-			auto multiChoiceView = makeViewWithName<TextTableView>("Saves", 4);
+			auto multiChoiceView = makeViewWithName<TextTableView>("Saves", 5);
+			auto *savesView = multiChoiceView.get();
 			multiChoiceView->appendItem("Select Folder",
-				[this](const Input::Event &e)
+				[this, savesView](const Input::Event &e)
 				{
-					auto fPicker = makeView<FilePicker>(FSPicker::Mode::DIR, NameFilterFunc{}, e);
 					auto userSavePath = system().userSaveDirectory();
-					fPicker->setPath(userSavePath.size() && userSavePath != optionSavePathDefaultToken ? userSavePath
-						: app().contentSearchPath, e);
-					fPicker->setOnSelectPath(
-						[this](FSPicker &picker, CStringView path, [[maybe_unused]] std::string_view displayName, const Input::Event&)
+					// Only the system folder picker opens, with no
+					// view pushed underneath it.
+					FilePicker::selectDirectory(attachParams(), e,
+						userSavePath.size() && userSavePath != optionSavePathDefaultToken ?
+						std::string_view{userSavePath} : std::string_view{},
+						[this, savesView](CStringView path, std::string_view displayName)
 						{
 							if(!hasWriteAccessToDir(path))
 							{
@@ -74,11 +111,10 @@ FilePathOptionView::FilePathOptionView(ViewAttachParams attach, bool customMenu)
 							}
 							system().setUserSaveDirectory(path);
 							onSavePathChange(path);
-							picker.popTo();
-							dismissPrevious();
-							picker.dismiss();
+							savesView->item(4).compile(std::format("Current Folder: {}",
+								displayName.size() ? std::string{displayName} :
+								std::string{savePathStrToDisplayName(appContext(), path)}));
 						});
-					pushAndShowModal(std::move(fPicker), e);
 				});
 			multiChoiceView->appendItem("Same As Content",
 				[this](View &view)
@@ -95,19 +131,17 @@ FilePathOptionView::FilePathOptionView(ViewAttachParams attach, bool customMenu)
 					view.dismiss();
 				});
 			multiChoiceView->appendItem("Legacy Game Data Folder",
-				[this](View&, const Input::Event &e)
+				[this, savesView](View&, const Input::Event &e)
 				{
 					pushAndShowModal(makeView<YesNoAlertView>(
 						std::format("Please select the \"Game Data/{}\" folder from an old version of the app to use its existing saves "
 							"and convert it to a regular save path (this is only needed once)", system().shortSystemName()),
 						YesNoAlertView::Delegates
 						{
-							.onYes = [this](const Input::Event &e)
+							.onYes = [this, savesView](const Input::Event &e)
 							{
-								auto fPicker = makeView<FilePicker>(FSPicker::Mode::DIR, NameFilterFunc{}, e);
-								fPicker->setPath("");
-								fPicker->setOnSelectPath(
-									[this](FSPicker &picker, CStringView path, [[maybe_unused]] std::string_view displayName, const Input::Event&)
+								FilePicker::selectDirectory(attachParams(), e, {},
+									[this, savesView](CStringView path, std::string_view displayName)
 									{
 										auto ctx = appContext();
 										if(!hasWriteAccessToDir(path))
@@ -115,7 +149,13 @@ FilePathOptionView::FilePathOptionView(ViewAttachParams attach, bool customMenu)
 											app().postErrorMessage("This folder lacks write access");
 											return;
 										}
-										if(ctx.fileUriDisplayName(path) != system().shortSystemName())
+										// displayName comes with the pick result;
+										// only query the provider when the
+										// fallback browser supplied none
+										auto folderName = displayName.size() ?
+											std::string{displayName} :
+											std::string{ctx.fileUriDisplayName(path)};
+										if(folderName != system().shortSystemName())
 										{
 											app().postErrorMessage(std::format("Please select the {} folder", system().shortSystemName()));
 											return;
@@ -123,14 +163,15 @@ FilePathOptionView::FilePathOptionView(ViewAttachParams attach, bool customMenu)
 										EmuApp::updateLegacySavePath(ctx, path);
 										system().setUserSaveDirectory(path);
 										onSavePathChange(path);
-										picker.popTo();
-										dismissPrevious();
-										picker.dismiss();
+										savesView->item(4).compile(std::format("Current Folder: {}",
+											savePathStrToDisplayName(appContext(), path)));
 									});
-								pushAndShowModal(std::move(fPicker), e);
 							}
 						}), e);
 				});
+			multiChoiceView->appendItem(
+				std::format("Current Folder: {}", savePathStrToDisplayName(appContext(), system().userSaveDirectory())),
+				[]() {});
 			pushAndShow(std::move(multiChoiceView), e);
 			postDraw();
 		}
@@ -140,15 +181,26 @@ FilePathOptionView::FilePathOptionView(ViewAttachParams attach, bool customMenu)
 		screenshotsMenuName(appContext(), app().userScreenshotPath), attach,
 		[this](const Input::Event &e)
 		{
-			pushAndShow(makeViewWithName<UserPathSelectView>("Screenshots", app().screenshotDirectory(),
+			auto view = makeViewWithName<UserPathSelectView>("Screenshots", app().screenshotDirectory(),
 				[this](CStringView path)
 				{
 					log.info("set screenshots path:{}", path);
 					app().userScreenshotPath = path;
 					screenshotPath.compile(screenshotsMenuName(appContext(), path));
-				}), e);
+				});
+			view->setCustomDir(app().userScreenshotPath);
+			pushAndShow(std::move(view), e);
+		}
+	},
+	backupMenu
+	{
+		"Backup", attach,
+		[this](const Input::Event &e)
+		{
+			pushAndShow(makeView<BackupOptionView>(), e);
 		}
 	}
+
 {
 	if(!customMenu)
 	{
@@ -156,10 +208,124 @@ FilePathOptionView::FilePathOptionView(ViewAttachParams attach, bool customMenu)
 	}
 }
 
+BackupOptionView::BackupOptionView(ViewAttachParams attach):
+	TableView{"Backup", attach, item},
+	backupPath
+	{
+		backupMenuName(appContext(), app().backupFolderPath, app().backupFolderDisplayName), attach,
+		[this](const Input::Event &e)
+		{
+			// Same shape as the Cheats/Saves folder screens: an
+			// intermediate screen first, and the system folder picker
+			// only opens from "Select Folder". No "Same As ..." items
+			// here; the current folder is shown for reference.
+			auto multiChoiceView = makeViewWithName<TextTableView>("Backup Folder", 2);
+			auto *backupView = multiChoiceView.get();
+			multiChoiceView->appendItem("Select Folder",
+				[this, backupView](const Input::Event &e)
+				{
+					// Open only the system folder picker (Storage
+					// Access Framework; permission is persisted by
+					// BaseActivity via takePersistableUriPermission),
+					// with no view pushed underneath it. Selection
+					// and cancel both land back on this screen.
+					FilePicker::selectDirectory(attachParams(), e,
+						app().backupFolderPath,
+						[this, backupView](CStringView path, std::string_view displayName)
+						{
+							if(!hasWriteAccessToDir(path))
+							{
+								app().postErrorMessage("This folder lacks write access");
+								return;
+							}
+							log.info("set backup folder:{}", path);
+							app().backupFolderPath = path;
+							// Remember the folder name from the pick
+							// result so labels never query the
+							// provider or show a document ID
+							app().backupFolderDisplayName = displayName;
+							app().backupFolderRemoteRootCache.clear();
+							backupPath.compile(backupMenuName(appContext(), path, displayName));
+							backupView->item(1).compile(std::format("Current Folder: {}",
+								backupFolderName(path, displayName)));
+						});
+				});
+			multiChoiceView->appendItem(
+				app().backupFolderPath.empty() ?
+					std::string{"Current Folder: Not Set"} :
+					std::format("Current Folder: {}", backupFolderName(app().backupFolderPath, app().backupFolderDisplayName)),
+				[]() {});
+			pushAndShow(std::move(multiChoiceView), e);
+			postDraw();
+		}
+	},
+	backupNow
+	{
+		"Back Up Now", attach,
+		[this](const Input::Event &e)
+		{
+			app().startManualBackup(e, BackupDirection::Backup);
+		}
+	},
+	restoreNow
+	{
+		"Restore", attach,
+		[this](const Input::Event &e)
+		{
+			app().startManualBackup(e, BackupDirection::Restore);
+		}
+	},
+	// Pro-only: the free package lists it labelled Pro (so the
+	// feature is discoverable) but turning it on only shows a
+	// message and leaves it Off, like BitN64's 2x/4x resolution.
+	// Manual Back Up Now / Restore above stay free in both.
+	autoBackup
+	{
+		isProAppPackage() ? "Auto Backup" : "Auto Backup (Pro)", attach,
+		app().autoBackup,
+		[this](BoolMenuItem &item)
+		{
+			if(!app().autoBackup && !isProAppPackage())
+			{
+				app().postMessage(4, false,
+					"Auto Backup is available in the Pro version");
+				return;
+			}
+			app().autoBackup = item.flipBoolValue(*this);
+		}
+	},
+	// Display-only: shows which local folder backup/restore reads
+	// and writes, so it is clear where restored files land (and
+	// which folder to delete from when testing restore).
+	savesFolderInfo
+	{
+		std::format("Saves Folder: {}",
+			backupSavesFolderName(appContext(), system())),
+		attach, []() {}
+	}
+{
+	item.emplace_back(&backupPath);
+	item.emplace_back(&backupNow);
+	item.emplace_back(&restoreNow);
+	item.emplace_back(&autoBackup);
+	item.emplace_back(&savesFolderInfo);
+}
+
 void FilePathOptionView::loadStockItems()
+{
+	loadPathItems();
+	loadBackupItems();
+}
+
+void FilePathOptionView::loadPathItems()
 {
 	item.emplace_back(&savePath);
 	item.emplace_back(&screenshotPath);
+}
+
+void FilePathOptionView::loadBackupItems()
+{
+	item.emplace_back(&backupMenu);
 }
 
 void FilePathOptionView::onSavePathChange(std::string_view path)

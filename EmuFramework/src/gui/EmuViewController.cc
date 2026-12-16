@@ -208,7 +208,9 @@ void EmuViewController::showEmulationView()
 	configureWindowForEmulation(emuView.window(), true);
 	if(emuView.window() != inputView.window())
 		inputView.postDraw();
-	inputView.resetInput();
+	// Returning from the menu is the one case where a toggled
+	// fast-forward is kept.
+	inputView.resetInput(true);
 	placeEmuViews();
 	inputView.setSystemGestureExclusion(true);
 }

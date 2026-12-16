@@ -21,6 +21,7 @@ import android.provider.DocumentsContract;
 import android.database.Cursor;
 import android.util.Log;
 import java.io.File;
+import java.io.OutputStream;
 
 final class ContentResolverUtils
 {
@@ -107,16 +108,23 @@ final class ContentResolverUtils
 
 	static boolean uriExists(ContentResolver resolver, String uriStr)
 	{
-		try(Cursor c = resolver.query(Uri.parse(uriStr),
+		final Uri uri = Uri.parse(uriStr);
+		try(Cursor c = resolver.query(uri,
 			new String[] {DocumentsContract.Document.COLUMN_DOCUMENT_ID}, null, null, null);)
 		{
-			return c.getCount() > 0;
+			if(c != null && c.getCount() > 0)
+				return true;
 		}
 		catch(Exception e)
 		{
-			//Log.i(logTag, "uriExists exception:" + e.toString());
-			return false;
+			Log.i(logTag, "uriExists query exception:" + e.toString());
 		}
+		// NOTE: no children-listing fallback here. Providers with opaque
+		// document IDs (Drive) answer a children query for a made-up ID
+		// (parent ID + "%2F" + name) with an empty cursor instead of an
+		// error, so "children query succeeded" does not prove existence
+		// and would stop createDirUri() from creating the folder.
+		return false;
 	}
 
 	static String uriLastModified(ContentResolver resolver, String uriStr)
@@ -208,6 +216,82 @@ final class ContentResolverUtils
 		return true;
 	}
 
+	// Google Drive folders report this MIME type instead of
+	// DocumentsContract.Document.MIME_TYPE_DIR in some listings, which
+	// made folder entries look like regular files to native code
+	static boolean isDirMimeType(String mimeType)
+	{
+		return DocumentsContract.Document.MIME_TYPE_DIR.equals(mimeType)
+			|| "application/vnd.google-apps.folder".equals(mimeType);
+	}
+
+	// Create a child document in parentUri and return its real document
+	// URI (null on failure). Callers must use the returned URI: providers
+	// with opaque document IDs (Google Drive) do not address children by
+	// string concatenation, and a fresh listing may not show the new
+	// document yet (eventual consistency), so discarding this URI and
+	// re-listing leads to duplicate folders/files on the next attempt.
+	static String createChildDocument(ContentResolver resolver, String parentUriStr,
+		String name, boolean isDir)
+	{
+		try
+		{
+			String mimeType;
+			if(isDir)
+				mimeType = DocumentsContract.Document.MIME_TYPE_DIR;
+			else if(name.endsWith(".png"))
+				mimeType = "image/png";
+			else
+				mimeType = "application/octet-stream";
+			final Uri docUri = DocumentsContract.createDocument(resolver,
+				Uri.parse(parentUriStr), mimeType, name);
+			return docUri != null ? docUri.toString() : null;
+		}
+		catch(Exception e)
+		{
+			Log.i(logTag, "createChildDocument exception:" + e.toString());
+			return null;
+		}
+	}
+
+	// Write the whole buffer through a Java OutputStream and close it on
+	// the Java side. Writing through a detached fd (openUriFd) leaves
+	// cloud-provider files at 0 bytes: the provider's upload-on-close
+	// callback is tied to the ParcelFileDescriptor, and detachFd()
+	// drops it, so the native close() never triggers the upload.
+	static boolean writeUriBytes(ContentResolver resolver, String uriStr, byte[] data)
+	{
+		try(OutputStream out = resolver.openOutputStream(Uri.parse(uriStr), "wt"))
+		{
+			if(out == null)
+				return false;
+			out.write(data);
+			out.flush();
+			return true;
+		}
+		catch(Exception e)
+		{
+			Log.i(logTag, "writeUriBytes exception:" + e.toString());
+			return false;
+		}
+	}
+
+	static long uriSize(ContentResolver resolver, String uriStr)
+	{
+		try(Cursor c = resolver.query(Uri.parse(uriStr),
+			new String[] {DocumentsContract.Document.COLUMN_SIZE}, null, null, null))
+		{
+			if(c == null || !c.moveToFirst() || c.isNull(0))
+				return -1;
+			return c.getLong(0);
+		}
+		catch(Exception e)
+		{
+			Log.i(logTag, "uriSize exception:" + e.toString());
+			return -1;
+		}
+	}
+
 	static boolean listUriFiles(ContentResolver resolver, long nativeUserData, String uriStr)
 	{
 		final Uri uri = Uri.parse(uriStr);
@@ -220,7 +304,7 @@ final class ContentResolverUtils
 				final String documentId = c.getString(0);
 				final String displayName = c.getString(1);
 				final String mimeType = c.getString(2);
-				final boolean isDir = mimeType.equals(DocumentsContract.Document.MIME_TYPE_DIR);
+				final boolean isDir = isDirMimeType(mimeType);
 				final Uri documentUri = DocumentsContract.buildDocumentUriUsingTree(uri, documentId);
 				if(!BaseActivity.uriFileListed(nativeUserData, documentUri.toString(), displayName, isDir))
 					break;

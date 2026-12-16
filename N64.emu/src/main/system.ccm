@@ -76,6 +76,15 @@ export bool hasN64Extension(std::string_view name)
 	return endsWithAnyCaseless(name, ".z64", ".v64", ".n64", ".bin", ".u1");
 }
 
+// The same libmain.so ships in the free (app.bitn64.android)
+// and Pro (app.bitn64pro.android) packages; only the manifest
+// package name and label/icon differ. Resolution 2x/4x is a
+// Pro-only feature (user decision 2026-12-15), so the running
+// package is detected at runtime from the Android process
+// name. Anything that is not exactly the Pro package is
+// treated as free.
+export bool isProPackage();
+
 // Minimal libretro frontend function table, resolved via dlopen("libretro.so")
 struct RetroCore
 {

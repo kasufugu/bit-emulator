@@ -234,6 +234,65 @@ bool ApplicationContext::forEachInDirectoryUri(CStringView uri, DirectoryEntryDe
 	return application().forEachInDirectoryUri(thisThreadJniEnv(), baseActivityObject(), uri, del, flags);
 }
 
+std::string ApplicationContext::createChildDirectoryUri(CStringView parentUri,
+	CStringView name) const
+{
+	if(androidSDK() < 21 || !isUri(parentUri))
+	{
+		auto uri = std::string{FS::uriString(parentUri, name)};
+		return FS::create_directory(uri) ? uri : std::string{};
+	}
+	return application().createChildDocumentUri(thisThreadJniEnv(),
+		baseActivityObject(), parentUri, name, true);
+}
+
+std::string ApplicationContext::createChildFileUri(CStringView parentUri,
+	CStringView name) const
+{
+	if(androidSDK() < 21 || !isUri(parentUri))
+	{
+		auto uri = std::string{FS::uriString(parentUri, name)};
+		auto file = FileIO{uri, OpenFlags::testNewFile()};
+		return file ? uri : std::string{};
+	}
+	return application().createChildDocumentUri(thisThreadJniEnv(),
+		baseActivityObject(), parentUri, name, false);
+}
+
+bool ApplicationContext::writeFileUri(CStringView uri,
+	std::span<const uint8_t> data) const
+{
+	if(androidSDK() < 21 || !isUri(uri))
+	{
+		auto file = FileIO{uri, OpenFlags::testNewFile()};
+		if(!file)
+			return false;
+		size_t written = 0;
+		while(written < data.size())
+		{
+			auto result = file.write(data.subspan(written));
+			if(result.bytes <= 0)
+				return false;
+			written += size_t(result.bytes);
+		}
+		return true;
+	}
+	return application().writeFileUri(thisThreadJniEnv(),
+		baseActivityObject(), uri, data);
+}
+
+int64_t ApplicationContext::fileUriSize(CStringView uri) const
+{
+	if(androidSDK() < 21 || !isUri(uri))
+	{
+		auto status = FS::status(uri);
+		return status.type() == FS::file_type::regular ?
+			int64_t(status.size()) : -1;
+	}
+	return application().fileUriSize(thisThreadJniEnv(),
+		baseActivityObject(), uri);
+}
+
 static jstring permissionToJString(JNIEnv *env, Permission p)
 {
 	switch(p)

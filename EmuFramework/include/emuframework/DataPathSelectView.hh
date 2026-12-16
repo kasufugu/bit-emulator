@@ -59,19 +59,14 @@ public:
 			"Select Folder", attach,
 			[=](View &view, const Input::Event &e)
 			{
-				auto fPicker = view.makeView<FilePicker>(FSPicker::Mode::DIR, NameFilterFunc{}, e);
-				auto &thisView = asThis(view);
-				fPicker->setPath(thisView.searchDir, e);
-				fPicker->setOnSelectPath(
-					[=](FSPicker &picker, CStringView path, [[maybe_unused]] std::string_view, const Input::Event&)
+				// Only the system folder picker opens, with no view
+				// pushed underneath it; selection and cancel both
+				// land back on this screen.
+				FilePicker::selectDirectory(view.attachParams(), e, {},
+					[=](CStringView path, std::string_view)
 					{
-						if(!onFileChange(path, FS::file_type::directory))
-							return;
-						picker.popTo();
-						picker.dismissPrevious();
-						picker.dismiss();
+						onFileChange(path, FS::file_type::directory);
 					});
-				thisView.app().pushAndShowModalView(std::move(fPicker), e);
 			}
 		},
 		selectFile

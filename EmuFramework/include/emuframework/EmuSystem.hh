@@ -179,6 +179,13 @@ public:
 	void loadBackupMemory(EmuApp &);
 	void onFlushBackupMemory(EmuApp &, BackupMemoryDirtyFlags);
 	WallClockTimePoint backupMemoryLastWriteTime(const EmuApp &) const;
+	// Does the loaded game's backup-memory file exist on disk?
+	// Systems that do not implement it report true. Sync uses this
+	// to avoid recreating a save file the user deleted externally:
+	// flushing unconditionally before comparing resurrects the
+	// in-memory copy, so the sync folder copy is never restored
+	// and every file compares identical ("all skipped" on device).
+	bool backupMemoryExists(const EmuApp &) const;
 	FS::FileString configName() const;
 	void onOptionsLoaded();
 	void onSessionOptionsLoaded(EmuApp &);

@@ -125,6 +125,19 @@ WallClockTimePoint NesSystem::backupMemoryLastWriteTime(const EmuApp &app) const
 		app.contentSaveFilePath(isFDS ? ".fds.sav" : ".sav").c_str());
 }
 
+bool NesSystem::backupMemoryExists(const EmuApp &app) const
+{
+	try
+	{
+		return appContext().fileUriExists(
+			app.contentSaveFilePath(isFDS ? ".fds.sav" : ".sav").c_str());
+	}
+	catch(...)
+	{
+		return true;
+	}
+}
+
 void NesSystem::closeSystem()
 {
 	FCEUI_CloseGame();

@@ -163,6 +163,9 @@ void EmuApp::closeSystem()
 	captureContentThumbnail();
 	systemTask.stop();
 	showUI();
+	// Toggled fast-forward is kept across menu pauses, but not
+	// carried over to the next content.
+	viewController().inputView.clearAltSpeedMode();
 	system().closeRuntimeSystem(*this);
 	autosaveManager.resetSlot();
 	rewindManager.clear();
@@ -441,7 +444,38 @@ void EmuApp::mainInitCommon(ApplicationInitParams initParams, ApplicationContext
 				{
 					[&](const DocumentPickerEvent& e)
 					{
+						if(e.source == DocumentPickerEvent::Source::SystemPickerCancelled)
+						{
+							// Folder/file selection was cancelled; just
+							// drop the pending delegate and leave the
+							// opening screen (and ROM folder) untouched.
+							pendingSystemDirectoryPicker = {};
+							return;
+						}
 						log.info("document picked with URI:{}", e.uri);
+						if(e.source == DocumentPickerEvent::Source::SystemPicker)
+						{
+							// Result of a system picker this app opened
+							// for folder/file selection. Never treat it
+							// as an external open-file request: doing so
+							// overwrote the ROM folder (contentSearchPath)
+							// and pushed the ROM browser over the options
+							// screen when the delegate had already been
+							// cleared by an on-resume callback that ran
+							// before onActivityResult was delivered.
+							if(pendingSystemDirectoryPicker)
+							{
+								auto delegate = std::move(pendingSystemDirectoryPicker);
+								pendingSystemDirectoryPicker = {};
+								delegate(e.uri, e.displayName);
+								return;
+							}
+							// e.g. "Browse For Folder/File" from the ROM
+							// browser itself
+							if(!viewController().isShowingEmulation())
+								viewController().top().onDocumentPicked(e);
+							return;
+						}
 						if(!viewController().isShowingEmulation() && viewController().top().onDocumentPicked(e))
 							return;
 						handleOpenFileCommand(e.uri);
@@ -511,6 +545,9 @@ void EmuApp::mainInitCommon(ApplicationInitParams initParams, ApplicationContext
 					if(backgrounded)
 					{
 						showUI();
+						// Toggled fast-forward survives the menu only, not
+						// switching away from the app.
+						viewController().inputView.clearAltSpeedMode();
 						if(showOnSecondScreen && ctx.screens().size() > 1)
 						{
 							setEmuViewOnExtraWindow(false, *ctx.screens()[1]);
@@ -562,6 +599,15 @@ void WindowData::updateWindowViewport(const Window &win, Viewport viewport, cons
 }
 
 void EmuApp::launchSystem(const Input::Event &e)
+{
+	// Sync-folder sync is manual all-games only (Sync Now in
+	// Options > File Paths): automatic sync on launch/close
+	// conflicts with the "pick a ROM and play immediately" design.
+	// It is a backup / migration tool, not a background service.
+	launchSystemNow(e);
+}
+
+void EmuApp::launchSystemNow(const Input::Event &e)
 {
 	if(autosaveManager.autosaveLaunchMode == AutosaveLaunchMode::Ask)
 	{
@@ -717,6 +763,40 @@ void EmuApp::pushAndShowModalView(std::unique_ptr<View> v)
 	pushAndShowModalView(std::move(v), e);
 }
 
+bool EmuApp::showSystemDirectoryPicker(SystemDirectoryPickerDelegate delegate)
+{
+	if(!appContext().hasSystemPathPicker())
+		return false;
+	// A still-pending delegate means the previous picker was
+	// cancelled without a result (or superseded); the newest
+	// selection screen wins. Do NOT clear the delegate from an
+	// on-resume callback: onActivityResult is delivered after
+	// onStart runs those callbacks, so clearing there dropped the
+	// selection and it fell through to the external open-file path,
+	// overwriting the ROM folder. Cancellation is reported
+	// explicitly via DocumentPickerEvent::Source::SystemPickerCancelled.
+	pendingSystemDirectoryPicker = std::move(delegate);
+	if(!appContext().showSystemPathPicker())
+	{
+		pendingSystemDirectoryPicker = {};
+		return false;
+	}
+	return true;
+}
+
+void EmuApp::rememberFolderDisplayName(std::string_view path, std::string_view displayName)
+{
+	if(path.empty() || displayName.empty())
+		return;
+	folderDisplayNames[std::string{path}] = std::string{displayName};
+}
+
+std::string_view EmuApp::folderDisplayName(std::string_view path) const
+{
+	auto it = folderDisplayNames.find(path);
+	return it == folderDisplayNames.end() ? std::string_view{} : std::string_view{it->second};
+}
+
 void EmuApp::popModalViews()
 {
 	viewController().popModalViews();
@@ -804,6 +884,12 @@ void EmuApp::createSystemWithMedia(IO io, CStringView path, std::string_view dis
 	{
 		return;
 	}
+	// Switching directly to another game (Open/Recent Content from
+	// the in-game menu, external open) closes the current game here
+	// without going through Close Content; Auto Backup (Pro-only)
+	// captures it first and copies after closeSystem() flushes its
+	// saves. Reopening the same game is skipped inside.
+	autoBackupOnContentClose(path);
 	closeSystem();
 	auto loadProgressView = std::make_unique<LoadProgressView>(attachParams, e, onComplete);
 	auto &msgPort = loadProgressView->messagePort();
@@ -981,6 +1067,10 @@ std::unique_ptr<YesNoAlertView> EmuApp::makeCloseContentView()
 		{
 			.onYes = [this]
 			{
+				// Auto Backup (Pro-only) captures the closing game
+				// here and copies it on a worker thread after
+				// closeSystem() flushes its saves; no-op otherwise
+				autoBackupOnContentClose();
 				closeSystem(); // pops any System Actions views in the stack
 				// Return to the main menu (home), not the file picker /
 				// recent content view the content was launched from.
@@ -1189,6 +1279,12 @@ void EmuApp::configureAppForEmulation(bool running)
 
 void EmuApp::onFocusChange(bool in)
 {
+	if(!in && !viewController().isShowingEmulation() && !allWindowsAreFocused())
+	{
+		// Focus left the app while in the menu: toggled fast-forward
+		// is kept across the menu only, not across focus loss.
+		viewController().inputView.clearAltSpeedMode();
+	}
 	if(viewController().isShowingEmulation())
 	{
 		if(in && system().isPaused())

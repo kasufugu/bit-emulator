@@ -23,6 +23,8 @@
 #include <imagine/gfx/Texture.hh>
 #include <imagine/gui/FSPicker.hh>
 #include <deque>
+#include <functional>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #endif
@@ -44,6 +46,18 @@ public:
 		NameFilterFunc filter, FSPicker::OnSelectPathDelegate, bool singleDir = false);
 	static std::unique_ptr<FilePicker> forMediaCreation(ViewAttachParams, const Input::Event &);
 	static std::unique_ptr<FilePicker> forMediaCreation(ViewAttachParams);
+	// Directory selection for path options (Saves, Screenshots,
+	// Sync Folder). Opens only the system folder picker: no view is
+	// pushed underneath it, so neither a selection nor a cancel
+	// lands on the in-app browser or the File Locations chooser;
+	// the opening screen stays in place and onSelect runs there.
+	// Only when no system picker exists does this fall back to the
+	// in-app FSPicker (at the configured folder when set, otherwise
+	// the File Locations chooser instead of the ROM folder listing,
+	// whose title-tap route to other locations is undiscoverable).
+	static void selectDirectory(ViewAttachParams, const Input::Event &,
+		std::string_view currentCustomPath,
+		std::function<void(CStringView path, std::string_view displayName)> onSelect);
 	void onShow() override;
 	void prepareDraw() override;
 	void draw(Gfx::RendererCommands &__restrict__, ViewDrawParams = {}) const override;
@@ -61,7 +75,10 @@ private:
 	static constexpr size_t maxCachedThumbs = 48;
 	static constexpr int maxThumbLoadsPerFrame = 4;
 
+	// fallback-browser selection callback (see selectDirectory)
+	std::function<void(CStringView, std::string_view)> directorySelectCallback;
 	bool showLocationsOnEmptyPath{};
+	bool showLocationsOnShow{};
 	bool didShowLocations{};
 	bool showThumbnails{};
 	const View *fileTablePtr{};

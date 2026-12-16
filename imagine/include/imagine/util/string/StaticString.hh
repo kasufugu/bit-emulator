@@ -16,11 +16,29 @@
 	along with Imagine.  If not, see <http://www.gnu.org/licenses/> */
 
 #include <imagine/util/boost/static_string/static_string.hpp>
+#include <format>
+#include <string_view>
 
 namespace IG
 {
 
 template <size_t N>
 using StaticString = boost::static_string<N>;
+
+}
+
+namespace std
+{
+
+// Without this, std::format treats a static_string as a range of chars
+// and prints it like ['a', 'b', 'c'] instead of as text.
+template <size_t N>
+struct formatter<boost::static_string<N>, char> : formatter<string_view, char>
+{
+	auto format(const boost::static_string<N> &str, format_context &ctx) const
+	{
+		return formatter<string_view, char>::format(string_view{str}, ctx);
+	}
+};
 
 }

@@ -37,6 +37,28 @@ namespace IG
 
 static SystemLogger log{"App"};
 static JavaVM* jVM{};
+
+// RAII for a JNI local reference created on this thread. Local refs are
+// normally freed when the native call returns to Java, but a native
+// worker thread that calls Java repeatedly (e.g. sync-folder SAF I/O)
+// never returns, so refs accumulate until the local reference table
+// overflows and the process aborts. Delete them explicitly.
+template <class T>
+struct JLocalRef
+{
+	JNIEnv *env;
+	T ref;
+	JLocalRef(JNIEnv *env, T ref): env{env}, ref{ref} {}
+	~JLocalRef() { if(ref) env->DeleteLocalRef(ref); }
+	JLocalRef(const JLocalRef &) = delete;
+	JLocalRef &operator=(const JLocalRef &) = delete;
+	operator T() const { return ref; }
+};
+
+static JLocalRef<jstring> jString(JNIEnv *env, CStringView str)
+{
+	return {env, env->NewStringUTF(str)};
+}
 static void *mainLibHandle{};
 [[maybe_unused]] constexpr bool unloadNativeLibOnDestroy{};
 pthread_key_t jEnvPThreadKey{};
@@ -107,7 +129,7 @@ FS::PathString AndroidApplication::externalMediaPath(JNIEnv *env, jobject baseAc
 
 UniqueFileDescriptor AndroidApplication::openFileUriFd(JNIEnv *env, jobject baseActivity, CStringView uri, OpenFlags openFlags) const
 {
-	int fd = openUriFd(env, baseActivity, env->NewStringUTF(uri), jint(std::bit_cast<OpenFlags::BitSetClassInt>(openFlags)));
+	int fd = openUriFd(env, baseActivity, jString(env, uri), jint(std::bit_cast<OpenFlags::BitSetClassInt>(openFlags)));
 	if(fd == -1)
 	{
 		if constexpr(Config::DEBUG_BUILD)
@@ -123,57 +145,100 @@ UniqueFileDescriptor AndroidApplication::openFileUriFd(JNIEnv *env, jobject base
 
 bool AndroidApplication::fileUriExists(JNIEnv *env, jobject baseActivity, CStringView uri) const
 {
-	bool exists = uriExists(env, baseActivity, env->NewStringUTF(uri));
+	bool exists = uriExists(env, baseActivity, jString(env, uri));
 	log.info("URI {}:{}", exists ? "exists" : "doesn't exist", uri);
 	return exists;
 }
 
 WallClockTimePoint AndroidApplication::fileUriLastWriteTime(JNIEnv *env, jobject baseActivity, CStringView uri) const
 {
-	return WallClockTimePoint{Milliseconds{uriLastModifiedTime(env, baseActivity, env->NewStringUTF(uri))}};
+	return WallClockTimePoint{Milliseconds{uriLastModifiedTime(env, baseActivity, jString(env, uri))}};
 }
 
 std::string AndroidApplication::fileUriFormatLastWriteTimeLocal(JNIEnv *env, jobject baseActivity, CStringView uri) const
 {
 	//log.info("getting modification time for URI:{}", uri);
-	return std::string{JNI::StringChars{env, uriLastModified(env, baseActivity, env->NewStringUTF(uri))}};
+	auto jResult = JLocalRef{env, uriLastModified(env, baseActivity, jString(env, uri))};
+	return jResult.ref ? std::string{JNI::StringChars{env, jResult.ref}} : std::string{};
 }
 
 FS::FileString AndroidApplication::fileUriDisplayName(JNIEnv *env, jobject baseActivity, CStringView uri) const
 {
 	//log.info("getting display name for URI:{}", uri);
-	return FS::FileString{JNI::StringChars{env, uriDisplayName(env, baseActivity, env->NewStringUTF(uri))}};
+	auto jResult = JLocalRef{env, uriDisplayName(env, baseActivity, jString(env, uri))};
+	return jResult.ref ? FS::FileString{JNI::StringChars{env, jResult.ref}} : FS::FileString{};
 }
 
 FS::file_type AndroidApplication::fileUriType(JNIEnv* env, jobject baseActivity, CStringView uri) const
 {
-	return FS::file_type(uriFileType(env, baseActivity, env->NewStringUTF(uri)));
+	return FS::file_type(uriFileType(env, baseActivity, jString(env, uri)));
 }
 
 
 bool AndroidApplication::removeFileUri(JNIEnv *env, jobject baseActivity, CStringView uri, bool isDir) const
 {
 	log.info("removing {} URI:{}", isDir ? "directory" : "file", uri);
-	return deleteUri(env, baseActivity, env->NewStringUTF(uri), isDir);
+	return deleteUri(env, baseActivity, jString(env, uri), isDir);
 }
 
 bool AndroidApplication::renameFileUri(JNIEnv *env, jobject baseActivity, CStringView oldUri, CStringView newUri) const
 {
 	log.info("renaming file URI:{} -> {}", oldUri, newUri);
-	return renameUri(env, baseActivity, env->NewStringUTF(oldUri), env->NewStringUTF(newUri));
+	return renameUri(env, baseActivity, jString(env, oldUri), jString(env, newUri));
 }
 
 bool AndroidApplication::createDirectoryUri(JNIEnv *env, jobject baseActivity, CStringView uri) const
 {
 	log.info("creating directory URI:{}", uri);
-	return createDirUri(env, baseActivity, env->NewStringUTF(uri));
+	return createDirUri(env, baseActivity, jString(env, uri));
+}
+
+std::string AndroidApplication::createChildDocumentUri(JNIEnv *env, jobject baseActivity,
+	CStringView parentUri, CStringView name, bool isDir) const
+{
+	if(!jCreateChildDocumentUri)
+		return {};
+	auto jUri = JLocalRef{env, jCreateChildDocumentUri(env, baseActivity,
+		jString(env, parentUri), jString(env, name), jboolean(isDir))};
+	if(!jUri.ref)
+	{
+		log.error("error creating child {} in URI:{}", name, parentUri);
+		return {};
+	}
+	auto uri = std::string{JNI::StringChars{env, jUri.ref}};
+	log.info("created child URI:{}", uri);
+	return uri;
+}
+
+bool AndroidApplication::writeFileUri(JNIEnv *env, jobject baseActivity,
+	CStringView uri, std::span<const uint8_t> data) const
+{
+	if(!jWriteUriBytes)
+		return false;
+	auto jData = JLocalRef{env, env->NewByteArray(jsize(data.size()))};
+	if(!jData.ref)
+		return false;
+	env->SetByteArrayRegion(jData.ref, 0, jsize(data.size()),
+		reinterpret_cast<const jbyte *>(data.data()));
+	bool ok = jWriteUriBytes(env, baseActivity, jString(env, uri), jData.ref);
+	if(!ok)
+		log.error("error writing {} bytes to URI:{}", data.size(), uri);
+	return ok;
+}
+
+int64_t AndroidApplication::fileUriSize(JNIEnv *env, jobject baseActivity,
+	CStringView uri) const
+{
+	if(!jUriSize)
+		return -1;
+	return jUriSize(env, baseActivity, jString(env, uri));
 }
 
 bool AndroidApplication::forEachInDirectoryUri(JNIEnv *env, jobject baseActivity,
 	CStringView uri, DirectoryEntryDelegate del, FS::DirOpenFlags flags) const
 {
 	log.info("listing directory URI:{}", uri);
-	if(!listUriFiles(env, baseActivity, (jlong)&del, env->NewStringUTF(uri)))
+	if(!listUriFiles(env, baseActivity, (jlong)&del, jString(env, uri)))
 	{
 		if(flags.test)
 			return false;
@@ -196,15 +261,17 @@ std::string AndroidApplication::formatDateAndTime(JNIEnv *env, jclass baseActivi
 {
 	if(!hasTime(time))
 		return {};
-	return std::string{JNI::StringChars{env, jFormatDateTime(env, baseActivityClass,
-		duration_cast<Milliseconds>(time.time_since_epoch()).count())}};
+	auto jResult = JLocalRef{env, jFormatDateTime(env, baseActivityClass,
+		duration_cast<Milliseconds>(time.time_since_epoch()).count())};
+	return jResult.ref ? std::string{JNI::StringChars{env, jResult.ref}} : std::string{};
 }
 
 std::string ApplicationContext::formatDateAndTime(WallClockTimePoint time)
 {
 	auto env = thisThreadJniEnv();
-	return application().formatDateAndTime(env,
-		(jclass)env->GetObjectClass(baseActivityObject()), time);
+	auto baseActivityClass = JLocalRef{env,
+		(jclass)env->GetObjectClass(baseActivityObject())};
+	return application().formatDateAndTime(env, baseActivityClass.ref, time);
 }
 
 void AndroidApplication::setOnSystemOrientationChanged(SystemOrientationChangedDelegate del)
@@ -290,6 +357,11 @@ void AndroidApplication::initActivity(JNIEnv *env, jobject baseActivity, jclass 
 		{
 			listUriFiles = {env, baseActivity, "listUriFiles", "(JLjava/lang/String;)Z"};
 			createDirUri = {env, baseActivity, "createDirUri", "(Ljava/lang/String;)Z"};
+			jCreateChildDocumentUri = {env, baseActivity, "createChildDocumentUri",
+				"(Ljava/lang/String;Ljava/lang/String;Z)Ljava/lang/String;"};
+			jWriteUriBytes = {env, baseActivity, "writeUriBytes",
+				"(Ljava/lang/String;[B)Z"};
+			jUriSize = {env, baseActivity, "uriSize", "(Ljava/lang/String;)J"};
 		}
 		if(androidSDK >= 24)
 		{
@@ -366,6 +438,15 @@ void AndroidApplication::initActivity(JNIEnv *env, jobject baseActivity, jclass 
 					auto name = JNI::StringChars{env, jDisplayName};
 					log.info("picked URI:{} name:{}", uri.data(), name.data());
 					app.handleDocumentIntentResult(ctx, uri, name);
+				}
+			},
+			{
+				"uriPickCancelled", "(J)V",
+				(void*)
+				+[](JNIEnv*, jobject, jlong nUserData)
+				{
+					ApplicationContext ctx{reinterpret_cast<ANativeActivity*>(nUserData)};
+					ctx.application().handleDocumentPickerCancelled(ctx);
 				}
 			},
 			{
@@ -609,9 +690,12 @@ bool AndroidApplication::createDocumentIntent(JNIEnv* env, ANativeActivity* nAct
 
 void AndroidApplication::handleDocumentIntentResult(ApplicationContext ctx, const char *uri, const char *name)
 {
+	// Note: onActivityResult is delivered after onStart (which runs
+	// the on-resume delegates), so consumers must not clear pending
+	// picker state from an on-resume delegate.
 	if(isRunning())
 	{
-		onEvent(ctx, DocumentPickerEvent{uri, name});
+		onEvent(ctx, DocumentPickerEvent{uri, name, DocumentPickerEvent::Source::SystemPicker});
 	}
 	else
 	{
@@ -619,9 +703,28 @@ void AndroidApplication::handleDocumentIntentResult(ApplicationContext ctx, cons
 		addOnResume(
 			[uriCopy = strdup(uri), nameCopy = strdup(name)](ApplicationContext ctx, [[maybe_unused]] bool focused)
 			{
-				ctx.application().onEvent(ctx, DocumentPickerEvent{uriCopy, nameCopy});
+				ctx.application().onEvent(ctx, DocumentPickerEvent{uriCopy, nameCopy,
+					DocumentPickerEvent::Source::SystemPicker});
 				std::free(nameCopy);
 				std::free(uriCopy);
+				return false;
+			}, APP_ON_RESUME_PRIORITY + 100);
+	}
+}
+
+void AndroidApplication::handleDocumentPickerCancelled(ApplicationContext ctx)
+{
+	if(isRunning())
+	{
+		onEvent(ctx, DocumentPickerEvent{"", "", DocumentPickerEvent::Source::SystemPickerCancelled});
+	}
+	else
+	{
+		addOnResume(
+			[](ApplicationContext ctx, [[maybe_unused]] bool focused)
+			{
+				ctx.application().onEvent(ctx, DocumentPickerEvent{"", "",
+					DocumentPickerEvent::Source::SystemPickerCancelled});
 				return false;
 			}, APP_ON_RESUME_PRIORITY + 100);
 	}

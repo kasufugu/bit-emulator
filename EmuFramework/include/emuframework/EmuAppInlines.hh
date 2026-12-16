@@ -36,7 +36,13 @@ namespace EmuEx
 
 using namespace IG;
 
-const std::u16string_view AppMeta::mainViewName = u"" CONFIG_APP_NAME " " IMAGINE_VERSION;
+bool isProAppPackage(); // BackupFolder.cc; package-name based
+
+// Free/Pro share one binary; show "BitGBA Pro 1.2.4" in the Pro
+// package so the title bar matches the launcher label.
+const std::u16string_view AppMeta::mainViewName = isProAppPackage() ?
+	std::u16string_view{u"" CONFIG_APP_NAME " Pro " IMAGINE_VERSION} :
+	std::u16string_view{u"" CONFIG_APP_NAME " " IMAGINE_VERSION};
 
 const bool AppMeta::hasGooglePlayStoreFeatures =
 	#if defined __ANDROID__ && defined CONFIG_GOOGLE_PLAY_STORE
@@ -89,6 +95,13 @@ WallClockTimePoint EmuSystem::backupMemoryLastWriteTime(const EmuApp &app) const
 	if(&MainSystem::backupMemoryLastWriteTime != &EmuSystem::backupMemoryLastWriteTime)
 		return static_cast<const MainSystem*>(this)->backupMemoryLastWriteTime(app);
 	return {};
+}
+
+bool EmuSystem::backupMemoryExists(const EmuApp &app) const
+{
+	if(&MainSystem::backupMemoryExists != &EmuSystem::backupMemoryExists)
+		return static_cast<const MainSystem*>(this)->backupMemoryExists(app);
+	return true;
 }
 
 bool EmuSystem::usesBackupMemory() const

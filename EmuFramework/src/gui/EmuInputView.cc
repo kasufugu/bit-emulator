@@ -40,26 +40,76 @@ void EmuInputView::place()
 	vController->place();
 }
 
-void EmuInputView::resetInput()
+void EmuInputView::resetInput(bool keepLatchedAltSpeed)
 {
 	vController->resetInput();
-	vController->updateAltSpeedModeInput({}, false);
+	if(keepLatchedAltSpeed && speedModeLatched)
+	{
+		// Re-apply the toggled mode: pausing for the menu reset the
+		// run speed to normal, but the toggle itself stays on so
+		// emulation resumes at the alt speed.
+		speedToggleActive = true;
+		speedMode = latchedSpeedMode;
+		vController->updateAltSpeedModeInput(latchedSpeedMode, true);
+		updateRunSpeed(latchedSpeedMode);
+	}
+	else
+	{
+		// Focus regain / app resume: drop the toggle as well so
+		// emulation resumes at normal speed.
+		speedModeLatched = false;
+		speedToggleActive = false;
+		vController->updateAltSpeedModeInput({}, false);
+		app().setRunSpeed(1.);
+	}
+}
+
+void EmuInputView::clearAltSpeedMode()
+{
+	speedModeLatched = false;
 	speedToggleActive = false;
+	if(vController)
+		vController->updateAltSpeedModeInput({}, false);
 }
 
 bool EmuInputView::toggleAltSpeedMode(AltSpeedMode mode)
 {
-	return setAltSpeedMode(mode, speedToggleActive ^ true);
+	if(speedModeLatched && latchedSpeedMode == mode)
+	{
+		speedModeLatched = false;
+		applyAltSpeedMode(mode, false);
+	}
+	else
+	{
+		speedModeLatched = true;
+		latchedSpeedMode = mode;
+		applyAltSpeedMode(mode, true);
+	}
+	return speedToggleActive;
 }
 
 bool EmuInputView::setAltSpeedMode(AltSpeedMode mode, bool on)
 {
-	if(speedToggleActive == on)
-		return speedToggleActive;
+	// Held alt speed key: momentary, does not change the toggled state.
+	// Releasing it falls back to the toggled mode if one is latched.
+	if(on)
+		applyAltSpeedMode(mode, true);
+	else if(speedModeLatched)
+		applyAltSpeedMode(latchedSpeedMode, true);
+	else
+		applyAltSpeedMode(mode, false);
+	return speedToggleActive;
+}
+
+void EmuInputView::applyAltSpeedMode(AltSpeedMode mode, bool on)
+{
+	if(speedToggleActive == on && (!on || speedMode == mode))
+		return;
 	speedToggleActive = on;
+	if(on)
+		speedMode = mode;
 	vController->updateAltSpeedModeInput(mode, on);
 	updateRunSpeed(mode);
-	return speedToggleActive;
 }
 
 void EmuInputView::updateRunSpeed(AltSpeedMode mode)

@@ -90,15 +90,63 @@ std::unique_ptr<FilePicker> FilePicker::forBenchmarking(ViewAttachParams attach,
 
 void FilePicker::onShow()
 {
-	if(showLocationsOnEmptyPath && !didShowLocations && path().empty())
+	if(didShowLocations)
+		return;
+	if(showLocationsOnShow ||
+		(showLocationsOnEmptyPath && path().empty()))
 	{
 		// No folder is set (e.g. first run): don't leave the user on a blank
-		// "No folder is set" screen, open the location chooser right away.
-		// Only once per picker instance so backing out of the chooser
-		// doesn't trap the user in a loop.
+		// "No folder is set" screen or the ROM folder listing, open the
+		// location chooser right away. Only once per picker instance so
+		// backing out of the chooser doesn't trap the user in a loop.
 		didShowLocations = true;
 		pushFileLocationsView(appContext().defaultInputEvent());
 	}
+}
+
+void FilePicker::selectDirectory(ViewAttachParams attach,
+	const Input::Event &e, std::string_view currentCustomPath,
+	std::function<void(CStringView, std::string_view)> onSelect)
+{
+	auto &app = EmuApp::get(attach.appContext());
+	// Capture the picked folder's display name centrally so every
+	// folder setting (Saves/Screenshots/Cheats/Patches/Palettes/
+	// Legacy/Sync/DataPath) can label it without querying the SAF
+	// provider later or showing "Selected Folder".
+	auto rememberingOnSelect =
+		[&app, onSelect](CStringView path, std::string_view displayName)
+		{
+			app.rememberFolderDisplayName(path, displayName);
+			onSelect(path, displayName);
+		};
+	if(app.showSystemDirectoryPicker(rememberingOnSelect))
+		return;
+	// No system folder picker on this platform: fall back to the
+	// in-app browser. A configured custom path opens at that folder
+	// for nearby changes; otherwise the File Locations chooser
+	// opens immediately instead of the ROM/content folder listing.
+	auto picker = std::make_unique<FilePicker>(attach, app, FSPicker::Mode::DIR,
+		NameFilterFunc{}, e);
+	if(currentCustomPath.size())
+	{
+		picker->setPath(currentCustomPath, e);
+	}
+	else
+	{
+		picker->setPath("", e);
+		picker->showLocationsOnShow = true;
+	}
+	picker->directorySelectCallback = rememberingOnSelect;
+	picker->setOnSelectPath(
+		[](FSPicker &picker, CStringView path, std::string_view displayName, const Input::Event&)
+		{
+			auto &filePicker = static_cast<FilePicker&>(picker);
+			auto callback = std::move(filePicker.directorySelectCallback);
+			picker.popTo();
+			picker.dismiss();
+			callback(path, displayName);
+		});
+	app.pushAndShowModalView(std::move(picker), e);
 }
 
 bool FilePicker::showingFileTable() const
