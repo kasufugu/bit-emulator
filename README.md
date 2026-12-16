@@ -1,73 +1,78 @@
-# EX Emulators
+# BitEmulator
 
-The EX Emulator project is a series of emulators primarily targeting Android and Linux with a minimalist UI 
-and a focus on low audio/video latency. They consist of 3 components:
+BitEmulator is a series of lightweight Android emulators, forked from the
+[EX Emulators](https://github.com/Rakashazi/emu-ex-plus-alpha) by Robert Broglia
+(Rakashazi). The focus is simple: pick a ROM and play right away, with a
+minimal UI and low audio/video latency. Settings are available when you need
+them, folded into Simple / Normal / Advanced menu levels.
+
+This repository contains the source code for the BitEmulator apps. It is built
+on three components inherited from upstream:
 
 1. Imagine, a platform abstraction library
 2. EmuFramework, a common application framework library
 3. The emulator applications themselves
 
-## BitEmulator fork: branding
+## Apps
 
-This repository is the source for the BitEmulator series, a fork of the EX Emulators. The source code is licensed under the GPL as described in the respective license files. The BitEmulator name, app icons, and other branding assets are not covered by the GPL and remain the property of BitEmulator (KasuFugu Family); they may not be used to imply endorsement of, or to brand, derivative works.
+| App | System | Core | Status |
+|-----|--------|------|--------|
+| BitNES | NES / Famicom Disk System | FCEUX | Released (free + Pro) |
+| BitGBC | Game Boy / Game Boy Color | Gambatte | Released (free + Pro) |
+| BitGBA | Game Boy Advance | VBA-M | Released (free + Pro) |
+| BitN64 | Nintendo 64 | Mupen64Plus-Next (paraLLEl-RDP) | Released (free) |
+
+The apps are distributed on Google Play under the
+[BitEmulator developer page](https://play.google.com/store/apps/dev?id=8267217498858465657).
+
+## Free and Pro
+
+Core gameplay is the same in both versions: save states, rewind, fast-forward
+and touch controls are not restricted. The free version has no ads.
+
+The Pro version is a one-time purchase that adds convenience features and
+supports development:
+
+- **Auto Backup** — automatically back up the game you just played when you
+  close it or switch to another game.
+- **BitN64 high resolution** — 2x / 4x rendering resolution and SSAA
+  (BitN64 Pro only; 1x accurate rendering is available in the free version).
+  BitN64 Pro is currently in review and not yet released.
+
+## Backup and Restore
+
+Both the free and Pro versions can back up and restore save data
+(battery saves, save states, thumbnails and screenshots) for all games at
+once, to a folder of your choice — for example a folder in Google Drive or
+another storage app, selected through the system folder picker
+(Options > File Paths > Backup). Restoring asks for confirmation before
+overwriting local files. The apps themselves have no network access;
+where the backup folder lives is up to you.
 
 ## Requirements
 
-Android: Any 64-bit device or a 32-bit device with at least Android 2.3 going as far back as the Xperia Play  
-Linux: A desktop with OpenGL 3.3 support or the Pandora handheld
-
-Saturn.emu requires a 64-bit device.
+Android 7.0 or later. BitN64 requires a 64-bit (arm64) device.
 
 ## Building
 
-See doc/INSTALL in Imagine and EmuFramework
+See `imagine/doc/INSTALL` and `imagine/doc/INSTALL-Android` for the Imagine
+SDK setup, then `EmuFramework/doc/INSTALL` for building EmuFramework and the
+apps. Each app is built from its own directory (for example `NES.emu/`)
+with its makefile.
 
-## Android builds
+## License and branding
 
-### Google Play
+The source code is licensed under the GPL as described in the respective
+license files (`COPYING.GPL` and the license files in each component).
+Emulator cores keep their own licenses. See also `NOTICE.md`.
 
-The latest stable builds are available on the Play Store via my [developer page](https://play.google.com/store/apps/collection/cluster?gsr=SktqGFp2dmEzNmZEOXhIaXV4b2ZkYXBaTHc9PbICKwoOCgpjb20uUGNlRW11EAcSFwgCEhM1MDUxMDg2NTA4NjQ2MzQ4OTg2GACwEgA%3D:S:ANO1ljKaDG4&hl) 
-and directly help fund development.
+The BitEmulator name, app icons, and other branding assets are not covered
+by the GPL and remain the property of KasuFugu Family; they may not be used
+to imply endorsement of, or to brand, derivative works. If you redistribute
+a modified version, please change the name and icons.
 
-### Nightly builds
+## Credits
 
-Latest builds from continuous integration:
-
-| Name                    | Status                            | File                                       |
-|-------------------------|-----------------------------------|--------------------------------------------|
-| EX emulators            | [![Build Status][Build]][Actions] | [![Emulator][Download]][EX emulators]      |
-| 2600 emu                | [![Build Status][Build]][Actions] | [![Emulator][Download]][2600 emu]          |
-| C64 emu                 | [![Build Status][Build]][Actions] | [![Emulator][Download]][C64 emu]           |
-| GBA emu                 | [![Build Status][Build]][Actions] | [![Emulator][Download]][GBA emu]           |
-| GBC emu                 | [![Build Status][Build]][Actions] | [![Emulator][Download]][GBC emu]           |
-| Lynx emu                | [![Build Status][Build]][Actions] | [![Emulator][Download]][Lynx emu]          |
-| MD emu                  | [![Build Status][Build]][Actions] | [![Emulator][Download]][MD emu]            |
-| MSX emu                 | [![Build Status][Build]][Actions] | [![Emulator][Download]][MSX emu]           |
-| NEO emu                 | [![Build Status][Build]][Actions] | [![Emulator][Download]][NEO emu]           |
-| NES emu                 | [![Build Status][Build]][Actions] | [![Emulator][Download]][NES emu]           |
-| NGP emu                 | [![Build Status][Build]][Actions] | [![Emulator][Download]][NGP emu]           |
-| PCE emu                 | [![Build Status][Build]][Actions] | [![Emulator][Download]][PCE emu]           |
-| Saturn emu              | [![Build Status][Build]][Actions] | [![Emulator][Download]][Saturn emu]        |
-| Snes9x EX 1.43          | [![Build Status][Build]][Actions] | [![Emulator][Download]][Snes9x EX 1.43  ]  |
-| Snes9x EX Plus          | [![Build Status][Build]][Actions] | [![Emulator][Download]][Snes9x EX Plus]    |
-| Swan emu                | [![Build Status][Build]][Actions] | [![Emulator][Download]][Swan emu]          |
-
-[Actions]: https://github.com/Rakashazi/emu-ex-plus-alpha/actions/workflows/build.yml
-[Build]: https://github.com/Rakashazi/emu-ex-plus-alpha/actions/workflows/build.yml/badge.svg
-[Download]: https://img.shields.io/badge/Download-blue
-[EX emulators]: https://github.com/Rakashazi/emu-ex-plus-alpha/releases/download/Pre-release/EX-Emulators.zip
-[2600 emu]: https://github.com/Rakashazi/emu-ex-plus-alpha/releases/download/Pre-release/2600Emu.zip
-[C64 emu]: https://github.com/Rakashazi/emu-ex-plus-alpha/releases/download/Pre-release/C64Emu.zip
-[GBA emu]: https://github.com/Rakashazi/emu-ex-plus-alpha/releases/download/Pre-release/GbaEmu.zip
-[GBC emu]: https://github.com/Rakashazi/emu-ex-plus-alpha/releases/download/Pre-release/GbcEmu.zip
-[Lynx emu]: https://github.com/Rakashazi/emu-ex-plus-alpha/releases/download/Pre-release/LynxEmu.zip
-[MD emu]: https://github.com/Rakashazi/emu-ex-plus-alpha/releases/download/Pre-release/MdEmu.zip
-[MSX emu]: https://github.com/Rakashazi/emu-ex-plus-alpha/releases/download/Pre-release/MsxEmu.zip
-[NEO emu]: https://github.com/Rakashazi/emu-ex-plus-alpha/releases/download/Pre-release/NeoEmu.zip
-[NES emu]: https://github.com/Rakashazi/emu-ex-plus-alpha/releases/download/Pre-release/NesEmu.zip
-[NGP emu]: https://github.com/Rakashazi/emu-ex-plus-alpha/releases/download/Pre-release/NgpEmu.zip
-[PCE emu]: https://github.com/Rakashazi/emu-ex-plus-alpha/releases/download/Pre-release/PceEmu.zip
-[Saturn emu]: https://github.com/Rakashazi/emu-ex-plus-alpha/releases/download/Pre-release/SaturnEmu.zip
-[Snes9x EX 1.43]: https://github.com/Rakashazi/emu-ex-plus-alpha/releases/download/Pre-release/Snes9xEX.zip
-[Snes9x EX Plus]: https://github.com/Rakashazi/emu-ex-plus-alpha/releases/download/Pre-release/Snes9xEXPlus.zip
-[Swan emu]: https://github.com/Rakashazi/emu-ex-plus-alpha/releases/download/Pre-release/SwanEmu.zip
+BitEmulator is a fork of the EX Emulators by Robert Broglia (Rakashazi).
+Thanks to the upstream project and to the authors of the emulator cores
+used in each app. The upstream README is kept as `README-upstream.md`.
