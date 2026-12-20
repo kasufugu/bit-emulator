@@ -21,6 +21,7 @@ on three components inherited from upstream:
 | BitGBC | Game Boy / Game Boy Color | Gambatte | Released (free + Pro) |
 | BitGBA | Game Boy Advance | VBA-M | Released (free + Pro) |
 | BitN64 | Nintendo 64 | Mupen64Plus-Next (paraLLEl-RDP) | Released (free) |
+| BitSaturn | Sega Saturn | BitSaturn core (based on Mednafen) | Released (free + Pro) |
 
 The apps are distributed on Google Play under the
 [BitEmulator developer page](https://play.google.com/store/apps/dev?id=8267217498858465657).
