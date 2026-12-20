@@ -32,6 +32,7 @@ namespace EmuEx
 void SaturnSystem::onSessionOptionsLoaded(EmuApp &app)
 {
 	applyInputConfig(app);
+	applyModeSettings(); // diag39: saved per-game/global values apply before execution
 }
 
 bool SaturnSystem::resetSessionOptions(EmuApp &app)
@@ -42,7 +43,8 @@ bool SaturnSystem::resetSessionOptions(EmuApp &app)
 	sysContentRotation = Rotation::ANY;
 	videoLines = {};
 	showHOverscan = defaultShowHOverscan;
-	deinterlaceMode = DeinterlaceMode::Bob;
+	deinterlaceMode = DeinterlaceMode::Weave; // diag39: Weave default
+	compatibilityMode = false; // diag39: fast mode is the default
 	widescreenMode = WidescreenMode::Auto;
 	onSessionOptionsLoaded(app);
 	return true;
@@ -72,6 +74,14 @@ bool SaturnSystem::readConfig(ConfigType type, MapIO &io, unsigned key)
 			case CFGKEY_DEFAULT_PAL_VIDEO_LINES: return readOptionValue(io, defaultPalLines, linesAreValid<288>);
 			case CFGKEY_DEFAULT_SHOW_H_OVERSCAN: return readOptionValue(io, defaultShowHOverscan);
 			case CFGKEY_NO_MD5_FILENAMES: return readOptionValue(io, noMD5InFilenames);
+			case CFGKEY_ASYNC_PACING_MODE:
+			{
+				int v{};
+				bool ok = readOptionValue(io, v);
+				// 0 = Off, 1 = Hybrid, 2 = Full (default since diag78)
+				asyncPacingMode = v >= 0 && v <= 2 ? v : 2;
+				return ok;
+			}
 		}
 	}
 	else if(type == ConfigType::SESSION)
@@ -86,6 +96,7 @@ bool SaturnSystem::readConfig(ConfigType type, MapIO &io, unsigned key)
 			case CFGKEY_SHOW_H_OVERSCAN: return readOptionValue(io, showHOverscan);
 			case CFGKEY_DEINTERLACE_MODE: return readOptionValue(io, deinterlaceMode);
 			case CFGKEY_WIDESCREEN_MODE: return readOptionValue(io, widescreenMode);
+			case CFGKEY_COMPATIBILITY_MODE: return readOptionValue(io, compatibilityMode);
 		}
 	}
 	return false;
@@ -105,6 +116,7 @@ void SaturnSystem::writeConfig(ConfigType type, FileIO &io)
 		writeOptionValueIfNotDefault(io, CFGKEY_DEFAULT_PAL_VIDEO_LINES, defaultPalLines, safePalLines);
 		writeOptionValueIfNotDefault(io, CFGKEY_DEFAULT_SHOW_H_OVERSCAN, defaultShowHOverscan, false);
 		writeOptionValueIfNotDefault(io, CFGKEY_NO_MD5_FILENAMES, noMD5InFilenames, false);
+		writeOptionValueIfNotDefault(io, CFGKEY_ASYNC_PACING_MODE, asyncPacingMode, 2); // diag41/78: Full default, Off/Hybrid persisted globally
 	}
 	else if(type == ConfigType::SESSION)
 	{
@@ -114,8 +126,9 @@ void SaturnSystem::writeConfig(ConfigType type, FileIO &io)
 		writeOptionValueIfNotDefault(io, CFGKEY_SYSTEM_CONTENT_ROTATION, sysContentRotation, Rotation::ANY);
 		writeOptionValueIfNotDefault(io, CFGKEY_VIDEO_LINES, videoLines, MDFN_IEN_SS::VDP2::PAL ? defaultPalLines : defaultNtscLines);
 		writeOptionValueIfNotDefault(io, CFGKEY_SHOW_H_OVERSCAN, showHOverscan, defaultShowHOverscan);
-		writeOptionValueIfNotDefault(io, CFGKEY_DEINTERLACE_MODE, deinterlaceMode, DeinterlaceMode::Bob);
+		writeOptionValueIfNotDefault(io, CFGKEY_DEINTERLACE_MODE, deinterlaceMode, DeinterlaceMode::Weave); // diag39: Weave default, Bob is now the stored non-default
 		writeOptionValueIfNotDefault(io, CFGKEY_WIDESCREEN_MODE, widescreenMode, WidescreenMode::Auto);
+		writeOptionValueIfNotDefault(io, CFGKEY_COMPATIBILITY_MODE, compatibilityMode, false);
 	}
 }
 

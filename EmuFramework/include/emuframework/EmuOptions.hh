@@ -97,6 +97,16 @@ enum ConfigKey { CFGKEY_SOUND = 0, CFGKEY_TOUCH_CONTROL_DISPLAY = 1,
 	CFGKEY_TOUCH_PRESET_STATE = 130, CFGKEY_BACKUP_FOLDER_PATH = 131,
 	CFGKEY_BACKUP_FOLDER_REMOTE_ROOT = 132, CFGKEY_BACKUP_FOLDER_DISPLAY_NAME = 133,
 	CFGKEY_FOLDER_DISPLAY_NAMES = 134, CFGKEY_AUTO_BACKUP = 135,
+	CFGKEY_RECENT_GRID_COLUMNS = 136, CFGKEY_RECENT_THUMBNAIL_SIZE = 137,
+	CFGKEY_RECENT_SHOW_NAMES = 138, CFGKEY_RECENT_SORT_ORDER = 139,
+	CFGKEY_RECENT_VIEW_MODE = 140, CFGKEY_LIBRARY_CONTENT = 141,
+	CFGKEY_REVIEW_SESSION_COUNT = 142, CFGKEY_REVIEW_PROMPT_STATE = 143,
+	CFGKEY_REVIEW_LAST_SHOWN_SESSION = 144,
+	CFGKEY_LIBRARY_SORT_ORDER = 145, CFGKEY_LIBRARY_GRID_COLUMNS = 146,
+	CFGKEY_LIBRARY_THUMBNAIL_SIZE = 147, CFGKEY_LIBRARY_SHOW_NAMES = 148,
+	CFGKEY_LIBRARY_VIEW_MODE = 149,
+	CFGKEY_LIBRARY_SHOW_COLLECTIONS = 150,
+	CFGKEY_RECENT_NAME_SIZE = 151, CFGKEY_LIBRARY_NAME_SIZE = 152,
 	// 256+ is reserved
 };
 
@@ -117,7 +127,13 @@ enum class InEmuTristate : uint8_t
 
 inline constexpr unsigned optionContentScaleIntegerOnly = 255, optionContentScaleIntegerOnlyY = 254;
 
+// Saves folder selection stored in CFGKEY_SAVE_PATH:
+// empty (never set) and ":DEFAULT:" both mean the app folder
+// (EmuEx/<system>/saves), which is the default since the Library
+// era; ":CONTENT:" is an explicit Same As Content choice (saves
+// next to each ROM); anything else is a user-picked folder.
 inline constexpr std::string_view optionSavePathDefaultToken{":DEFAULT:"};
+inline constexpr std::string_view optionSavePathContentToken{":CONTENT:"};
 
 inline constexpr double minRunSpeed = .05;
 inline constexpr double maxRunSpeed = 20.;

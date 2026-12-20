@@ -30,6 +30,7 @@ void SOUND_SetMIDIOutput(void (*p)(uint8)) MDFN_COLD;
 void SOUND_Reset(bool powering_up) MDFN_COLD;
 void SOUND_Kill(void) MDFN_COLD;
 
+void SOUND_SetDiagThread(bool enabled); // PERFDIAG diag7 (diagnostic-only)
 void SOUND_Set68KActive(bool active);
 void SOUND_SetMuted(bool muted);
 void SOUND_Reset68K(void);

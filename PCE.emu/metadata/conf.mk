@@ -5,5 +5,5 @@ metadata_pkgName = BitPCE
 metadata_supportedFileExtensions += pce cue ccd chd
 android_metadata_id = app.bitpce.android
 metadata_id = app.bitpce.android
-metadata_vendor = Robert Broglia
+metadata_vendor = BitEmulator
 pnd_metadata_description = TurboGrafx 16/PC-Engine emulator using components from Mednafen

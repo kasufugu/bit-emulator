@@ -115,6 +115,10 @@ then
 	isGame=1
 fi
 
+# diag45: BaseApplication records the earliest lifecycle stages in
+# picker-breadcrumb.log (kill-in-picker diagnosis)
+applicationOutput="$applicationOutput android:name=\"com.imagine.BaseApplication\""
+
 if [ ! $noIcon ]
 then
 	applicationOutput="$applicationOutput android:icon=\"@mipmap/icon\""

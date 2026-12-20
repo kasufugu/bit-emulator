@@ -60,7 +60,42 @@ try:
 catch(std::system_error &err)
 {
 	ErrnoHolder ene(err.code().value());
-	throw MDFN_Error(ene.Errno(), _("Error opening file \"%s\": %s"), path.c_str(), ene.StrError());
+	// Never show a raw content:// URI (e.g. a path restored from
+	// another app/install, where this package has no access grant):
+	// show only the decoded file name part.
+	std::string displayPath = path;
+	if(displayPath.starts_with("content://"))
+	{
+		auto pos = displayPath.rfind("%2F");
+		if(pos == std::string::npos)
+			pos = displayPath.rfind('/');
+		if(pos != std::string::npos)
+			displayPath = displayPath.substr(pos + (displayPath[pos] == '%' ? 3 : 1));
+		std::string decoded;
+		for(size_t i = 0; i < displayPath.size(); i++)
+		{
+			if(displayPath[i] == '%' && i + 2 < displayPath.size())
+			{
+				auto hexVal = [](char c) -> int
+				{
+					if(c >= '0' && c <= '9') return c - '0';
+					if(c >= 'a' && c <= 'f') return c - 'a' + 10;
+					if(c >= 'A' && c <= 'F') return c - 'A' + 10;
+					return -1;
+				};
+				int hi = hexVal(displayPath[i + 1]), lo = hexVal(displayPath[i + 2]);
+				if(hi >= 0 && lo >= 0)
+				{
+					decoded += char(hi * 16 + lo);
+					i += 2;
+					continue;
+				}
+			}
+			decoded += displayPath[i];
+		}
+		displayPath = decoded;
+	}
+	throw MDFN_Error(ene.Errno(), _("Error opening file \"%s\": %s"), displayPath.c_str(), ene.StrError());
 }
 
 FileStream::FileStream(std::span<uint8_t> buff):

@@ -16,6 +16,7 @@
 	along with EmuFramework.  If not, see <http://www.gnu.org/licenses/> */
 
 #include <emuframework/EmuAppHelper.hh>
+#include <emuframework/TextHeadingMenuItem.hh>
 #include <emuframework/ThumbnailMenuItem.hh>
 #ifdef IG_USE_MODULES
 import imagine;

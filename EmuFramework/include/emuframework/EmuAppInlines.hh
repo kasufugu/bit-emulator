@@ -39,8 +39,13 @@ using namespace IG;
 bool isProAppPackage(); // BackupFolder.cc; package-name based
 
 // Free/Pro share one binary; show "BitGBA Pro 1.2.4" in the Pro
-// package so the title bar matches the launcher label.
-const std::u16string_view AppMeta::mainViewName = isProAppPackage() ?
+// package so the title bar matches the launcher label. BitSaturn is
+// paid-only under the Pro package id but presented without "Pro"
+// until a free version exists, matching its launcher label and the
+// PromoDialogs display name.
+const std::u16string_view AppMeta::mainViewName =
+	isProAppPackage() &&
+		std::string_view{CONFIG_APP_ID} != "app.bitsaturn.android" ?
 	std::u16string_view{u"" CONFIG_APP_NAME " Pro " IMAGINE_VERSION} :
 	std::u16string_view{u"" CONFIG_APP_NAME " " IMAGINE_VERSION};
 

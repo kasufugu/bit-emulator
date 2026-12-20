@@ -15,6 +15,7 @@
 
 #include <emuframework/EmuSystemTask.hh>
 #include <emuframework/EmuApp.hh>
+#include <atomic> // PERFDIAG diag3
 import imagine;
 
 namespace EmuEx
@@ -23,6 +24,46 @@ namespace EmuEx
 using namespace IG;
 
 constexpr SystemLogger log{"EmuSystemTask"};
+
+// PERFDIAG diag3 (diagnostic-only, remove after measurement): when set by
+// Saturn.emu's "Diag: Async Pacing" toggle, the FF budget-pacing path below
+// also applies at 1.0x. Default off = current behaviour, other apps unaffected.
+static std::atomic<bool> diagAsyncPacingFlag{};
+void setDiagAsyncPacing(bool on) { diagAsyncPacingFlag.store(on, std::memory_order_relaxed); }
+// PERFDIAG async2 (N64 hybrid, diagnostic-only): keep the normal
+// catch-up/advanced-frames path (audio production tempo stays at
+// realtime) but drop only the wait-for-present, to separate which
+// half of async pacing causes the smoothness vs the audio slowdown.
+// Default off = current behaviour, other apps unaffected.
+static std::atomic<bool> diagHybridPacingFlag{};
+void setDiagHybridPacing(bool on) { diagHybridPacingFlag.store(on, std::memory_order_relaxed); }
+// PERFDIAG diag4: with async pacing on, optionally restore the
+// wait-for-present (vsync-aligned presentation) that budget pacing skips.
+static std::atomic<bool> diagVsyncPresentFlag{};
+void setDiagVsyncPresent(bool on) { diagVsyncPresentFlag.store(on, std::memory_order_relaxed); }
+// PERFDIAG diag5: with async pacing on, stretch audio to the achieved
+// production rate (dynamic rate control) so the ring buffer neither
+// drains into underrun gaps nor overflows. Stats for the Saturn log.
+static std::atomic<bool> diagDynamicRateFlag{};
+void setDiagDynamicRate(bool on) { diagDynamicRateFlag.store(on, std::memory_order_relaxed); }
+static std::atomic<int> diagDynStretchPermille{1000};
+static std::atomic<int> diagAudioFillPermille{-1};
+int diagDynamicRateStretchPermille() { return diagDynStretchPermille.load(std::memory_order_relaxed); }
+int diagAudioBufferFillPermille() { return diagAudioFillPermille.load(std::memory_order_relaxed); }
+// diag77: pitch-preserving variant of the diag5 control, Async
+// Pacing Full only. Same achieved-rate + buffer-fill control, but
+// the length change is done by WSOLA in EmuAudio (pitch kept)
+// instead of resampling (pitch moves). Pitch Stretch takes
+// priority over Dynamic Rate when both are on, so the two never
+// adjust at once. Default off = current behaviour.
+static std::atomic<bool> diagPitchStretchFlag{};
+void setDiagPitchStretch(bool on) { diagPitchStretchFlag.store(on, std::memory_order_relaxed); }
+static std::atomic<int> diagPitchStretchPermille{1000};
+int diagPitchStretchStretchPermille() { return diagPitchStretchPermille.load(std::memory_order_relaxed); }
+// PERFDIAG diag23: count callbacks where the 1.0x async-pacing frame cap
+// below trimmed a multi-frame burst (see advanceFrames).
+static std::atomic<int> diagAsyncCapEvents{};
+int diagAsyncCapEventCount() { return diagAsyncCapEvents.load(std::memory_order_relaxed); }
 
 EmuSystemTask::EmuSystemTask(EmuApp& app_):
 	app{app_},
@@ -432,7 +473,22 @@ bool EmuSystemTask::advanceFrames(FrameParams frameParams)
 	if(frameInfo.duration > Milliseconds{70})
 		frameInfo.advanced = std::min(frameInfo.advanced, 4);
 	const bool fastForward = sys.frameRateMultiplier > 1.;
-	if(fastForward)
+	// PERFDIAG diag3: optionally apply the same budget pacing at 1.0x
+	const bool diagAsyncPacing = !fastForward && sys.frameRateMultiplier == 1.
+		&& diagAsyncPacingFlag.load(std::memory_order_relaxed);
+	const bool budgetPacing = fastForward || diagAsyncPacing;
+	// PERFDIAG async2: hybrid pacing (full async takes priority).
+	// Not budget pacing: advanced/catch-up frames run as normal,
+	// only the present wait below is dropped.
+	const bool diagHybridPacing = !fastForward && sys.frameRateMultiplier == 1.
+		&& !diagAsyncPacing
+		&& diagHybridPacingFlag.load(std::memory_order_relaxed);
+	if(diagHybridPacing)
+		viewCtrl.presentTime = {};
+	// PERFDIAG diag4: async pacing + vsync-aligned presentation
+	const bool diagVsyncPresent = diagAsyncPacing
+		&& diagVsyncPresentFlag.load(std::memory_order_relaxed);
+	if(budgetPacing)
 	{
 		// Budget pacing: on heavy systems the wall-clock target can demand
 		// more frames per vsync than the CPU can deliver, and the resulting
@@ -449,8 +505,23 @@ bool EmuSystemTask::advanceFrames(FrameParams frameParams)
 		// (saving the generation/resampling cost). Otherwise audio is
 		// always generated, and thinning follows the effective speed
 		// actually achieved (below), not the target multiplier.
-		if(audioPtr && !audioPtr->isEnabledDuringAltSpeed())
+		// PERFDIAG diag3: at 1.0x keep the audio path exactly as-is
+		if(fastForward && audioPtr && !audioPtr->isEnabledDuringAltSpeed())
 			audioPtr = nullptr;
+		// PERFDIAG diag23: same 1.0x cap before any frame cost has been
+		// measured (the budget block below only runs once ffFrameCostNs
+		// is known; until then frameInfo.advanced would pass through).
+		if(diagAsyncPacing && frameInfo.advanced > 1)
+		{
+			double nominal = double(duration_cast<Nanoseconds>(frameParams.duration).count())
+				* sys.frameRate().hz() / 1e9;
+			int cap = nominal > 1. ? int(std::ceil(nominal)) : 1;
+			if(frameInfo.advanced > cap)
+			{
+				frameInfo.advanced = cap;
+				diagAsyncCapEvents.fetch_add(1, std::memory_order_relaxed);
+			}
+		}
 		if(ffFrameCostNs > 0.)
 		{
 			double budgetNs = double(duration_cast<Nanoseconds>(frameParams.duration).count()) * 0.95;
@@ -473,6 +544,30 @@ bool EmuSystemTask::advanceFrames(FrameParams frameParams)
 					double(frames) * skipCostNs + ffFrameCostNs <= ffBudgetCreditNs)
 					frames++;
 				ffBudgetCreditNs -= double(frames - 1) * skipCostNs + ffFrameCostNs;
+				// PERFDIAG diag23: at 1.0x async pacing, cap the frames run
+				// in one callback to the nominal count for this interval.
+				// Without this, lateness debt (frameInfo.advanced > 1 after
+				// a hitch) plus accumulated budget credit lets a light game
+				// burst several guest frames into one vsync: average fps
+				// stays ~60, but input is sampled across the burst (one
+				// press registers multiple times) and animation jumps,
+				// which reads as fast-forward. Heavy games never burst
+				// because one frame already exceeds the budget. The debt
+				// is forgiven, matching async pacing's design; FF
+				// (frameRateMultiplier > 1) is uncapped as before.
+				if(diagAsyncPacing)
+				{
+					double nominal = double(duration_cast<Nanoseconds>(frameParams.duration).count())
+						* sys.frameRate().hz() / 1e9;
+					int cap = nominal > 1. ? int(std::ceil(nominal)) : 1;
+					if(frames > cap)
+					{
+						frames = cap;
+						diagAsyncCapEvents.fetch_add(1, std::memory_order_relaxed);
+					}
+					// don't bank credit toward a later burst either
+					ffBudgetCreditNs = std::min(ffBudgetCreditNs, budgetNs);
+				}
 				frameInfo.advanced = frames;
 				// Effective speed of this callback: frames run relative to
 				// the nominal frames for this vsync interval at 1x. Audio
@@ -484,14 +579,96 @@ bool EmuSystemTask::advanceFrames(FrameParams frameParams)
 				if(nominalFrames <= 0.)
 					nominalFrames = 1.;
 				double effective = double(frames) / nominalFrames;
-				if(audioPtr)
+				// PERFDIAG diag3: at 1.0x leave audio speed handling untouched
+				if(fastForward && audioPtr)
 					audioPtr->setEffectiveSpeedMultiplier(effective);
+				// PERFDIAG diag5: dynamic rate control at 1.0x async pacing.
+				// Audio is produced at the achieved frame rate (~49/60 = 0.82x
+				// realtime on VF2), so a +-2% trim alone cannot stop the ring
+				// buffer draining into underrun gaps: the base stretch must
+				// match the production rate. writeFrames() divides the frame
+				// count by the effective multiplier, so feeding it the smoothed
+				// achieved rate stretches each frame's audio to realtime
+				// (pitch drops by the same ratio; that is the trade being
+				// measured). A +-2% buffer-fill trim on top keeps the fill
+				// near target against drift.
+				if(diagAsyncPacing && audioPtr)
+				{
+					// diag77: Pitch Stretch wins over Dynamic Rate.
+					const bool diagPitchStretch = diagPitchStretchFlag.load(std::memory_order_relaxed);
+					if(diagPitchStretch || diagDynamicRateFlag.load(std::memory_order_relaxed))
+					{
+						// frameParams.duration is the nominal frame duration,
+						// so measure the achieved production rate directly:
+						// frames run per wall-clock time vs the nominal rate
+						static double smoothedEffective{};
+						static SteadyClockTimePoint lastDynRateTime{};
+						double deltaSec = lastDynRateTime.time_since_epoch().count()
+							? double(duration_cast<Nanoseconds>(frameParams.time - lastDynRateTime).count()) / 1e9
+							: 0.;
+						lastDynRateTime = frameParams.time;
+						if(deltaSec > 0. && deltaSec < 0.2)
+						{
+							double achieved = double(frames) / (deltaSec * sys.frameRate().hz());
+							double clamped = std::clamp(achieved, 0.7, 1.);
+							smoothedEffective = smoothedEffective > 0.
+								? smoothedEffective + (clamped - smoothedEffective) * 0.05
+								: clamped;
+						}
+						if(smoothedEffective <= 0.)
+							smoothedEffective = 1.;
+						double fill = audioPtr->framesCapacity()
+							? double(audioPtr->framesWritten()) / double(audioPtr->framesCapacity())
+							: 0.66;
+						// target fill ~2/3 of capacity (soundBuffers=2 of
+						// target+increment); low fill -> smaller multiplier
+						// -> more output frames -> slower playback
+						double trim = std::clamp(1. + (fill - 0.66) * 0.08, 0.98, 1.02);
+						double adjusted = std::clamp(smoothedEffective * trim, 0.7, 1.);
+						if(diagPitchStretch)
+						{
+							// diag77: expand by 1/adjusted via WSOLA;
+							// keep the resample path at 1 so pitch is
+							// untouched. Clamp tighter than diag5's
+							// 0.7 floor: a few % is the expected range
+							// now that the core runs near realtime.
+							double ratio = std::clamp(adjusted, 0.85, 1.);
+							audioPtr->setEffectiveSpeedMultiplier(1.);
+							audioPtr->setDiagPitchStretchRatio(ratio < 1. ? ratio : 0.);
+							diagPitchStretchPermille.store(int(1000. / ratio), std::memory_order_relaxed);
+							diagDynStretchPermille.store(1000, std::memory_order_relaxed);
+						}
+						else
+						{
+							audioPtr->setDiagPitchStretchRatio(0.);
+							audioPtr->setEffectiveSpeedMultiplier(adjusted);
+							diagDynStretchPermille.store(int(1000. / adjusted), std::memory_order_relaxed);
+							diagPitchStretchPermille.store(1000, std::memory_order_relaxed);
+						}
+						diagAudioFillPermille.store(int(fill * 1000.), std::memory_order_relaxed);
+					}
+					else
+					{
+						audioPtr->setDiagPitchStretchRatio(0.);
+						audioPtr->setEffectiveSpeedMultiplier(1.);
+						diagDynStretchPermille.store(1000, std::memory_order_relaxed);
+						diagPitchStretchPermille.store(1000, std::memory_order_relaxed);
+					}
+				}
 			}
 		}
 	}
 	else
 	{
 		ffBudgetCreditNs = 0.;
+		// PERFDIAG diag5: undo any dynamic-rate stretch when leaving
+		// async pacing at 1.0x (FF sets its own effective multiplier)
+		if(!fastForward && sys.frameRateMultiplier == 1. && audioPtr)
+		{
+			audioPtr->setEffectiveSpeedMultiplier(1.);
+			audioPtr->setDiagPitchStretchRatio(0.); // diag77
+			diagPitchStretchPermille.store(1000, std::memory_order_relaxed);
+		}
 	}
 	EmuVideo *videoPtr = savedAdvancedFrames ? nullptr : &app.video;
 	bool shouldWait{};
@@ -501,12 +678,13 @@ bool EmuSystemTask::advanceFrames(FrameParams frameParams)
 		app.record(FrameTimingStatEvent::startOfEmulation);
 		// Don't block on present while fast-forwarding: the low-latency
 		// wait only adds to the lateness chain when frames overrun.
-		shouldWait = setWaitForPresent() && !fastForward;
-		if(fastForward)
+		shouldWait = setWaitForPresent() && (!budgetPacing || diagVsyncPresent)
+			&& !diagHybridPacing;
+		if((budgetPacing && !diagVsyncPresent) || diagHybridPacing)
 			waitingForPresent_ = false;
 	}
 	//log.debug("running {} frame(s), skip:{}", frameInfo.advanced, !videoPtr);
-	if(fastForward)
+	if(budgetPacing)
 	{
 		// Measure skip and drawn frame costs separately (runFrames runs
 		// advanced-1 skip frames then 1 drawn frame).

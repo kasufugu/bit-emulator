@@ -516,7 +516,6 @@ public:
 		item.emplace_back(&cheatsPath);
 		item.emplace_back(&patchesPath);
 		item.emplace_back(&biosPath);
-		loadBackupItems();
 	}
 };
 

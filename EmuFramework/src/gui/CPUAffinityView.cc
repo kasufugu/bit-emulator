@@ -26,7 +26,7 @@ CPUAffinityView::CPUAffinityView(ViewAttachParams attach, int cpuCount):
 	{
 		{"Auto (Use only performance cores or hints for low latency)", attach, {.id = CPUAffinityMode::Auto}},
 		{"Any (Use any core even if it increases latency)",            attach, {.id = CPUAffinityMode::Any}},
-		{"Manual (Use cores set in previous menu)",                    attach, {.id = CPUAffinityMode::Manual}},
+		{"Manual (select cores below)",                    attach, {.id = CPUAffinityMode::Manual}},
 	},
 	affinityMode
 	{

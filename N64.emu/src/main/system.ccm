@@ -68,7 +68,18 @@ enum
 	CFGKEY_VK_SSAA = 316, // av-diag: 0 = SSAA off (default), 1 = render at 2x the Upscaling output, downscale 1/2
 	CFGKEY_VK_VI_FILTER = 317, // bb-diag: 1 = VI filters on (default), 0 = all five off (bc: migrated to mask)
 	CFGKEY_VK_VI_FILTER_MASK = 318, // bc-diag: bitmask of paraLLEl VI filters (aa=1, bilinear=2, divot=4, gamma=8, dither=16; 31 = all on, default)
-	CFGKEY_CPU_MODE = 319 // bt: 0 = Auto (default), 1 = Dynarec, 2 = Interpreter
+	CFGKEY_CPU_MODE = 319, // bt: 0 = Auto (default), 1 = Dynarec, 2 = Interpreter
+	CFGKEY_ASYNC_PACING = 320, // retired diagnostic bool (discarded, see 321)
+	CFGKEY_ASYNC_PACING_MODE = 321, // Async Pacing: 0 = Off, 1 = Hybrid (default), 2 = Full budget pacing
+	CFGKEY_DIAG_VI_SKIP = 322, // perf3 diag: 0 = Off (default), 1 = SkipSignal, 2 = Dupe, 3 = Both
+	CFGKEY_DIAG_VI_FILTERS_OFF = 323, // perf3 diag: bool, VI filters all off at upscale only
+	CFGKEY_DIAG_RENDER_SKIP = 324, // perf4 diag: bool, drop RDP drawing commands on unpresented frames
+	CFGKEY_DIAG_DRAW_CAP = 325, // perf5 diag: 0 = Off (default), 20 / 30 = drawn fps cap
+	CFGKEY_DIAG_TARGET_DELAY = 326, // perf5 diag: readback targetDelay 0 / 1 (default)
+	CFGKEY_DIAG_RING_DEPTH = 327, // perf10 diag: readback ring in-flight cap 1 / 2 / 4 (default)
+	CFGKEY_DIAG_STALE_DROP = 328, // perf10 diag: bool, aggressively drop ready stale readback frames
+	CFGKEY_FAST_MODE = 329, // perf15: legacy bool, Fast Mode explicitly on (perf20); absence meant unset/default
+	CFGKEY_FAST_MODE_SETTING = 330 // perf23: int, explicit Fast Mode setting (0 = Off, 1 = On); absence = unset/default
 };
 
 export bool hasN64Extension(std::string_view name)
@@ -110,6 +121,12 @@ struct RetroCore
 	void (*unload_game)();
 	void* (*get_memory_data)(unsigned);
 	size_t (*get_memory_size)(unsigned);
+	// perf3 VI skip exports (optional, dlsym'd)
+	void (*vi_skip_set_mode)(int);
+	void (*vi_skip_set_next_skip)(int);
+	// perf4 render skip exports (optional, dlsym'd)
+	void (*render_skip_set_enabled)(int);
+	void (*render_skip_set_next_skip)(int);
 	bool loaded() const { return handle != nullptr; }
 };
 
@@ -182,6 +199,71 @@ public:
 	// timeout on bt); explicit choices keep Renderer.
 	// Applied at content load (core options).
 	int cpuMode{}; // 0 = Auto (default), 1 = Dynarec, 2 = Interpreter
+	// Async Pacing mode (adopted 2026-12-19, Hybrid default
+	// after on-device A/B). 0 = Off (normal vsync pacing),
+	// 1 = Hybrid (default: normal catch-up/advanced frames
+	// so audio production tempo stays realtime, only the
+	// wait-for-present is dropped -- this was the main
+	// judder source), 2 = Full (1.0x FF-style budget pacing
+	// with burst cap; smoothest on Angrylion/2x but audio
+	// slows in heavy paraLLEl-RDP scenes because the
+	// lateness debt is forgiven, hence not the default).
+	// Video options flips it live; non-default is persisted
+	// (key 321). Dynamic Rate is deliberately not enabled:
+	// the as-diag audio DRC below already steers the ring
+	// buffer.
+	int asyncPacingMode{1};
+	// Fast Mode (perf15, user decision 2026-12-19): the
+	// normal form is Async Pacing Hybrid only; turning
+	// Fast Mode on in Video options enables the VI-side
+	// GPU work cut -- VI filters off only at every
+	// resolution (perf20; VI Skip flickers and stays
+	// off). Render Skip / Draw Cap toggles were removed
+	// in perf21 and stay fixed off. The explicit user
+	// setting is tri-state: -1 = unset, 0 = Off, 1 = On
+	// (key 330; legacy key 329 true migrates to On).
+	// When unset, Fast Mode defaults on for Resolution
+	// 2x/4x and for SSAA (which also renders internally
+	// at at least 2x before VI/downscaling), and off at
+	// plain 1x. An explicit Off is always respected.
+	// The old per-item VI Skip / VI Filters Off saved
+	// values (keys 322/323) are discarded in readConfig.
+	int fastModeSetting{-1};
+	bool fastMode{}; // effective value derived above
+	// perf20: always 0 -- VI Skip is the 2x flicker
+	// culprit and is not part of Fast Mode.
+	int diagViSkipMode{};
+	// Derived from fastMode: VI filters off at every
+	// resolution when Fast Mode is on (core option,
+	// applied at content load / reload).
+	bool diagViFiltersOffUpscale{};
+	// perf4 diag render skip: on frames the frontend
+	// will not present, drop paraLLEl-RDP drawing
+	// commands (triangles/rects/fill) as well as the VI
+	// passes (with Diag: VI Skip). Fast-mode style:
+	// framebuffer feedback titles may flicker. Applied
+	// live via core export. Default off.
+	bool diagRenderSkip{};
+	// perf5 diag draw cap: 0 = Off (default), 20 / 30 =
+	// drawn fps cap. Core tempo/audio unchanged; frames
+	// over the cap run as skip frames so Render Skip /
+	// VI Skip drop their GPU work. Applied live.
+	int diagDrawCap{};
+	double diagLastDrawnSec{};
+	// perf5 diag: readback ring targetDelay, 1 = current
+	// behaviour (default), 0 = present latest only.
+	// Applied live.
+	int diagTargetDelay{1};
+	// perf10 diag: readback ring in-flight cap, 4 =
+	// current behaviour (default), 1 / 2 limit how many
+	// copies may stack in the async ring before the
+	// oldest is harvested (blocking) ahead of submit.
+	// Applied live.
+	int diagRingDepth{4};
+	// perf10 diag: aggressively drop ready stale
+	// readback frames so only the latest ready frame is
+	// presented. Default off (current resync only).
+	bool diagStaleDrop{};
 	int appliedCpuMode{}; // 0 = dynamic_recompiler, 1 = cached_interpreter
 	int appliedRspMode{}; // rspMode possibly overridden by Auto homebrew
 	bool sessionHomebrew{}; // Auto detected libdragon homebrew this load
@@ -451,40 +533,6 @@ public:
 	// boundary: time inside a callback is frontend work,
 	// time between callback end and the next callback start
 	// is core-internal (CPU/RSP/RDP submission/GPU waits the
-	// core does itself). Categories: 0 env, 1 video,
-	// 2 audio, 3 input, 4 vkIface (set_image/cmd/signal/
-	// sync-index), 5 waitSync, 6 lockQueue. Per-frame temps
-	// are committed only for trimmed frames (coreMs <= 50)
-	// so menu/pause stops cannot poison the averages; a
-	// slow-frame subset (coreMs > 14) is kept separately so
-	// dip frames can be compared against the average frame.
-	bool diagAzInCoreRun{};
-	int64_t diagAzMarkNs{}; // core start / last callback end
-	bool diagAzSeenCallback{};
-	std::array<double, 7> diagAzFrameCbMs{};
-	std::array<int, 7> diagAzFrameCbCount{};
-	double diagAzFrameFirstGapMs{};
-	double diagAzFrameInternalGapMs{};
-	double diagAzFrameLongestGapMs{};
-	int diagAzFrameGapCount{};
-	int diagAzFrames{};
-	int diagAzCallbackFrames{};
-	std::array<double, 7> diagAzCbMsTotal{};
-	std::array<long long, 7> diagAzCbCount{};
-	std::array<double, 7> diagAzCbMsMax{};
-	double diagAzFirstGapMsTotal{};
-	double diagAzInternalGapMsTotal{};
-	double diagAzTailGapMsTotal{};
-	double diagAzLongestGapMsTotal{};
-	double diagAzLongestGapMsMax{};
-	long long diagAzGapCountTotal{};
-	int diagAzSlowFrames{};
-	double diagAzSlowCoreMsTotal{};
-	std::array<double, 7> diagAzSlowCbMsTotal{};
-	double diagAzSlowFirstGapMsTotal{};
-	double diagAzSlowInternalGapMsTotal{};
-	double diagAzSlowTailGapMsTotal{};
-	double diagAzSlowLongestGapMsTotal{};
 	uint64_t diagVkLastHarvestedSeq{};
 	int diagVkSeqGapFrames{};
 	// ao-diag: direct GL interop present stats / probe result.
@@ -546,7 +594,6 @@ public:
 	// init/load_game, so envCallback can breadcrumb the
 	// load-time environ calls (SET_HW_RENDER, plugin option
 	// values, pixel format) without logging per frame.
-	bool diagInCoreLoad{};
 	// ac-diag: SET_HW_RENDER refused in ab left no trace in
 	// the report (hwRenderRequested stays false on purpose:
 	// setting it would enter the dormant HW path). Record the
@@ -628,7 +675,6 @@ public:
 		EmuSystem{ctx} {}
 
 	void ensureCoreLoaded();
-	std::string diagSessionSummary(const char *why) const;
 	void presentFrame(const void *data, unsigned width, unsigned height, size_t pitch);
 	// HW path helpers; the GL ones must run on the renderer thread
 	void runCoreOnGLThread(EmuVideo &video);
@@ -676,9 +722,10 @@ public:
 	WallClockTimePoint backupMemoryLastWriteTime(const EmuApp&) const;
 	void renderFramebuffer(EmuVideo&);
 	bool resetSessionOptions(EmuApp&) { return true; }
+	void applyFastMode(); // perf15: derive VI cuts from fastMode, VI Skip live
+	void refreshFastModeDefault(); // perf23: resolve unset Fast Mode from Resolution/SSAA
 	void onOptionsLoaded();
 };
-
 export using MainSystem = N64System;
 
 class N64App final: public EmuApp

@@ -24,7 +24,7 @@ import std;
 namespace EmuEx
 {
 
-const std::string_view AppMeta::creditsViewStr{CREDITS_INFO_STRING "(c) 2026\nBitEmulator\n(KasuFugu Family)\n\nFork of Saturn.emu\n(c) 2011-2026\nRobert Broglia\nwww.explusalpha.com\n\nPortions (c) the\nMednafen Team\nmednafen.github.io"};
+const std::string_view AppMeta::creditsViewStr{CREDITS_INFO_STRING "(c) 2026\nBitEmulator\n(KasuFugu Family)\n\nBitSaturn core\n(based on Mednafen)\n\nFork of Saturn.emu\n(c) 2011-2026\nRobert Broglia\nwww.explusalpha.com\n\nPortions (c) the\nMednafen Team\nmednafen.github.io"};
 const std::string_view AppMeta::configFilename{"SaturnEmu.config"};
 const bool AppMeta::handlesArchiveFiles{true};
 const bool AppMeta::hasResetModes{true};

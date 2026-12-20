@@ -58,6 +58,16 @@ public:
 	static void selectDirectory(ViewAttachParams, const Input::Event &,
 		std::string_view currentCustomPath,
 		std::function<void(CStringView path, std::string_view displayName)> onSelect);
+	// Single-file counterpart for BIOS/system-file options: opens
+	// only the system document picker, falling back to the in-app
+	// browser when no system picker exists. The filter is checked
+	// against the picked display name (the system picker cannot
+	// filter by extension); onSelect returns false to reject the
+	// file and stay on the opening screen.
+	static void selectSingleFile(ViewAttachParams, const Input::Event &,
+		NameFilterFunc filter, bool includeArchives,
+		std::string_view initialDir,
+		std::function<bool(CStringView path, std::string_view displayName)> onSelect);
 	void onShow() override;
 	void prepareDraw() override;
 	void draw(Gfx::RendererCommands &__restrict__, ViewDrawParams = {}) const override;
@@ -77,6 +87,7 @@ private:
 
 	// fallback-browser selection callback (see selectDirectory)
 	std::function<void(CStringView, std::string_view)> directorySelectCallback;
+	std::function<bool(CStringView, std::string_view)> fileSelectCallback;
 	bool showLocationsOnEmptyPath{};
 	bool showLocationsOnShow{};
 	bool didShowLocations{};

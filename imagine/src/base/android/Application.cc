@@ -30,6 +30,9 @@
 #include <pthread.h>
 #include <errno.h>
 #include <string.h>
+#include <csignal>
+#include <fcntl.h>
+#include <ctime>
 import imagine.internal.android;
 
 namespace IG
@@ -65,6 +68,57 @@ pthread_key_t jEnvPThreadKey{};
 
 static void setNativeActivityCallbacks(ANativeActivity *nActivity);
 
+
+// diag47: record native fatal signals in the breadcrumb log.
+// The Add Files crash leaves no Java exception and no lifecycle
+// record after picker-launch; if it is a native crash (GL/surface
+// teardown, dangling view) this line proves it and timestamps it.
+// Async-signal-safe operations only, then restore default and
+// re-raise so Android still reports the crash normally.
+static char breadcrumbLogPath[512]{};
+static void breadcrumbSignalHandler(int sig)
+{
+	if(breadcrumbLogPath[0])
+	{
+		int fd = ::open(breadcrumbLogPath, O_WRONLY | O_APPEND | O_CREAT, 0600);
+		if(fd >= 0)
+		{
+			char buf[64];
+			int n = 0;
+			long long t = (long long)::time(nullptr);
+			char digits[24]; int d = 0;
+			if(t == 0) digits[d++] = '0';
+			while(t > 0) { digits[d++] = char('0' + t % 10); t /= 10; }
+			while(d > 0) buf[n++] = digits[--d];
+			const char *mid = " native-signal-";
+			while(*mid) buf[n++] = *mid++;
+			if(sig >= 10) buf[n++] = char('0' + sig / 10);
+			buf[n++] = char('0' + sig % 10);
+			buf[n++] = '\n';
+			(void)::write(fd, buf, n);
+			::fsync(fd);
+			::close(fd);
+		}
+	}
+	// sigaction, not std::signal: the API 9/16 sysroots used for
+	// armv7/x86 have no signal() in libc, so linking fails there.
+	struct sigaction sa{};
+	sa.sa_handler = SIG_DFL;
+	sigaction(sig, &sa, nullptr);
+	std::raise(sig);
+}
+static void installBreadcrumbSignalHandler(ApplicationContext ctx)
+{
+	auto path = FS::pathString(ctx.supportPath(), "picker-breadcrumb.log");
+	std::snprintf(breadcrumbLogPath, sizeof(breadcrumbLogPath), "%s", path.c_str());
+	struct sigaction sa{};
+	sa.sa_handler = breadcrumbSignalHandler;
+	// no sigemptyset: also absent from the API 9 sysroot libc;
+	// value-initialisation already zeroes sa_mask
+	for(int sig : {SIGSEGV, SIGABRT, SIGBUS, SIGILL, SIGFPE})
+		sigaction(sig, &sa, nullptr);
+}
+
 AndroidApplication::AndroidApplication(ApplicationInitParams initParams):
 	BaseApplication{({initParams.nActivity->instance = this; initParams.nActivity;})},
 	userActivityCallback
@@ -80,6 +134,8 @@ AndroidApplication::AndroidApplication(ApplicationInitParams initParams):
 	}
 {
 	ApplicationContext ctx{initParams.nActivity};
+	ctx.pickerBreadcrumb("native-app-ctor-entry"); // diag45
+	installBreadcrumbSignalHandler(ctx); // diag47
 	auto env = ctx.mainThreadJniEnv();
 	auto baseActivity = ctx.baseActivityObject();
 	auto androidSDK = ctx.androidSDK();
@@ -93,6 +149,7 @@ AndroidApplication::AndroidApplication(ApplicationInitParams initParams):
 		log.info("external storage path:{}", extPath);
 	}
 	initActivity(env, baseActivity, baseActivityClass, androidSDK);
+	ctx.pickerBreadcrumb("native-initActivity-done"); // diag45: JNI natives registered
 	setNativeActivityCallbacks(initParams.nActivity);
 	initChoreographer(env, baseActivity, baseActivityClass, androidSDK);
 	initScreens(env, baseActivity, baseActivityClass, androidSDK, initParams.nActivity);
@@ -103,6 +160,7 @@ AndroidApplication::AndroidApplication(ApplicationInitParams initParams):
 		AConfiguration_fromAssetManager(aConfig, ctx.aAssetManager());
 		initInputConfig(aConfig);
 	}
+	ctx.pickerBreadcrumb("native-app-ctor-done"); // diag45
 }
 
 void ApplicationContext::exit(int)
@@ -434,10 +492,18 @@ void AndroidApplication::initActivity(JNIEnv *env, jobject baseActivity, jclass 
 				{
 					ApplicationContext ctx{reinterpret_cast<ANativeActivity*>(nUserData)};
 					auto &app = ctx.application();
+					if(!jUri) // diag43: StringChars requires non-null
+					{
+						app.handleDocumentPickerCancelled(ctx);
+						return;
+					}
 					auto uri = JNI::StringChars{env, jUri};
-					auto name = JNI::StringChars{env, jDisplayName};
-					log.info("picked URI:{} name:{}", uri.data(), name.data());
-					app.handleDocumentIntentResult(ctx, uri, name);
+					auto name = jDisplayName ? JNI::StringChars{env, jDisplayName}
+						: JNI::StringChars{};
+					log.info("picked URI:{} name:{}", uri.data(),
+						name.data() ? name.data() : "");
+					app.handleDocumentIntentResult(ctx, uri,
+						name.data() ? name.data() : "");
 				}
 			},
 			{
@@ -676,10 +742,16 @@ bool AndroidApplication::openDocumentTreeIntent(JNIEnv* env, ANativeActivity* nA
 	return jOpenDocumentTree(env, baseActivity, (jlong)nActivity);
 }
 
-bool AndroidApplication::openDocumentIntent(JNIEnv* env, ANativeActivity* nActivity, jobject baseActivity)
+bool AndroidApplication::openDocumentIntent(JNIEnv* env, ANativeActivity* nActivity, jobject baseActivity, const char *purpose)
 {
-	JNI::InstMethod<jboolean(jlong)> jOpenDocument{env, env->GetObjectClass(baseActivity), "openDocument", "(J)Z"};
-	return jOpenDocument(env, baseActivity, (jlong)nActivity);
+	JNI::InstMethod<jboolean(jlong, jstring)> jOpenDocument{env, env->GetObjectClass(baseActivity), "openDocument", "(JLjava/lang/String;)Z"};
+	return jOpenDocument(env, baseActivity, (jlong)nActivity, env->NewStringUTF(purpose ? purpose : ""));
+}
+
+bool AndroidApplication::openImageDocumentIntent(JNIEnv* env, ANativeActivity* nActivity, jobject baseActivity)
+{
+	JNI::InstMethod<jboolean(jlong)> jOpenImageDocument{env, env->GetObjectClass(baseActivity), "openImageDocument", "(J)Z"};
+	return jOpenImageDocument(env, baseActivity, (jlong)nActivity);
 }
 
 bool AndroidApplication::createDocumentIntent(JNIEnv* env, ANativeActivity* nActivity, jobject baseActivity)
@@ -693,41 +765,36 @@ void AndroidApplication::handleDocumentIntentResult(ApplicationContext ctx, cons
 	// Note: onActivityResult is delivered after onStart (which runs
 	// the on-resume delegates), so consumers must not clear pending
 	// picker state from an on-resume delegate.
-	if(isRunning())
-	{
-		onEvent(ctx, DocumentPickerEvent{uri, name, DocumentPickerEvent::Source::SystemPicker});
-	}
-	else
-	{
-		// wait until after app resumes before handling result
-		addOnResume(
-			[uriCopy = strdup(uri), nameCopy = strdup(name)](ApplicationContext ctx, [[maybe_unused]] bool focused)
-			{
-				ctx.application().onEvent(ctx, DocumentPickerEvent{uriCopy, nameCopy,
-					DocumentPickerEvent::Source::SystemPicker});
-				std::free(nameCopy);
-				std::free(uriCopy);
-				return false;
-			}, APP_ON_RESUME_PRIORITY + 100);
-	}
+	ctx.pickerBreadcrumb("native-uriPicked-deferred"); // diag43
+	// diag43: onActivityResult is delivered between onStart and
+	// onResume, before the window surface is necessarily recreated.
+	// Handling the result inline runs merge/prepareDraw/toast (GL
+	// texture and glyph work) against a possibly dead surface and
+	// crashes the process -- deterministically when the picked file
+	// is already in the library. Always defer to the event loop,
+	// which dispatches after resume completes. (addOnResume cannot
+	// be used: dispatchOnResume already ran at onStart.)
+	ctx.runOnMainThread(
+		[uriCopy = strdup(uri ? uri : ""), nameCopy = strdup(name ? name : "")]
+		(ApplicationContext ctx)
+		{
+			ctx.pickerBreadcrumb("native-uriPicked"); // diag43
+			ctx.application().onEvent(ctx, DocumentPickerEvent{uriCopy, nameCopy,
+				DocumentPickerEvent::Source::SystemPicker});
+			std::free(nameCopy);
+			std::free(uriCopy);
+		});
 }
 
 void AndroidApplication::handleDocumentPickerCancelled(ApplicationContext ctx)
 {
-	if(isRunning())
-	{
-		onEvent(ctx, DocumentPickerEvent{"", "", DocumentPickerEvent::Source::SystemPickerCancelled});
-	}
-	else
-	{
-		addOnResume(
-			[](ApplicationContext ctx, [[maybe_unused]] bool focused)
-			{
-				ctx.application().onEvent(ctx, DocumentPickerEvent{"", "",
-					DocumentPickerEvent::Source::SystemPickerCancelled});
-				return false;
-			}, APP_ON_RESUME_PRIORITY + 100);
-	}
+	// diag43: defer like handleDocumentIntentResult
+	ctx.runOnMainThread(
+		[](ApplicationContext ctx)
+		{
+			ctx.application().onEvent(ctx, DocumentPickerEvent{"", "",
+				DocumentPickerEvent::Source::SystemPickerCancelled});
+		});
 }
 
 static void setNativeActivityCallbacks(ANativeActivity *nActivity)
@@ -754,6 +821,7 @@ static void setNativeActivityCallbacks(ANativeActivity *nActivity)
 		[](ANativeActivity *nActivity)
 		{
 			ApplicationContext ctx{nActivity};
+			ctx.pickerBreadcrumb("native-onStart-entry"); // diag45
 			auto &app = ctx.application();
 			log.info("app started");
 			app.setActiveForAllScreens(true);
@@ -762,11 +830,13 @@ static void setNativeActivityCallbacks(ANativeActivity *nActivity)
 				app.setRunningActivityState();
 				app.dispatchOnResume(ctx, app.hasFocus());
 			}
+			ctx.pickerBreadcrumb("native-onStart-done"); // diag45
 		};
 	nActivity->callbacks->onResume =
 		[](ANativeActivity *nActivity)
 		{
 			ApplicationContext ctx{nActivity};
+			ctx.pickerBreadcrumb("native-onResume-entry"); // diag45
 			auto &app = ctx.application();
 			log.info("app resumed");
 			if(ctx.androidSDK() < 11)
@@ -775,6 +845,7 @@ static void setNativeActivityCallbacks(ANativeActivity *nActivity)
 				app.dispatchOnResume(ctx, app.hasFocus());
 			}
 			app.handleIntent(ctx);
+			ctx.pickerBreadcrumb("native-onResume-done"); // diag45
 		};
 	//nActivity->callbacks->onSaveInstanceState = nullptr; // unused
 	nActivity->callbacks->onPause =
@@ -840,6 +911,7 @@ static void setNativeActivityCallbacks(ANativeActivity *nActivity)
 		[](ANativeActivity *nActivity, ANativeWindow *nWin)
 		{
 			ApplicationContext ctx{nActivity};
+			ctx.pickerBreadcrumb("native-window-created"); // diag45
 			auto deviceWindow = ctx.application().deviceWindow();
 			if(!deviceWindow) [[unlikely]]
 				return;
@@ -899,7 +971,9 @@ void AndroidApplication::main(ANativeActivity* nActivity, [[maybe_unused]] void*
 	jVM = nActivity->vm;
 	ApplicationInitParams initParams{nActivity};
 	ApplicationContext ctx{nActivity};
+	ctx.pickerBreadcrumb("native-main-entry"); // diag45: ANativeActivity_onCreate reached
 	ctx.dispatchOnInit(initParams);
+	ctx.pickerBreadcrumb("native-init-done"); // diag45
 	if(Config::DEBUG_BUILD)
 	{
 		if(!ctx.windows().size())

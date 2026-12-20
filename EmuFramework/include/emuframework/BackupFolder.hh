@@ -20,6 +20,8 @@
 #endif
 #ifndef IG_USE_MODULE_STD
 #include <functional>
+#include <map>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -91,7 +93,37 @@ struct BackupFolderJob
 	// up just that game (Auto Backup on Close Content)
 	std::string contentName;
 	std::string saveRoot;
+	// Manual all-games job with Saves = Same As Content: per-game
+	// save roots (contentName -> ROM folder) captured from the
+	// Library and Recent lists, whose games may live in several
+	// folders. Backup collects each game from its own folder;
+	// Restore writes each game back next to its ROM. Games not in
+	// this list restore into fallbackSaveRoot. Empty for Auto
+	// Backup and for a configured saves folder (single root).
+	std::vector<std::pair<std::string, std::string>> gameSaveRoots;
+	// Default/App Folder manual job: gameSaveRoots are legacy
+	// ROM folders, read only by Backup for games whose saves have
+	// not been adopted into the app folder yet (not launched
+	// since the app-folder default). Restore always writes to
+	// saveRoot (the app folder), and a game already in the app
+	// folder is backed up from there, never from the older
+	// ROM-folder copy.
+	bool gameRootsAreLegacySource{};
+	// App saves folder (EmuEx/<system>/saves): Restore target for
+	// games with no known ROM folder, and a Backup source for
+	// games whose saves only exist there (restored before the
+	// game was added to the Library). Empty unless gameSaveRoots
+	// routing is active.
+	std::string fallbackSaveRoot;
+	// empty means screenshots follow the per-game save root
 	std::string screenshotRoot;
+	// Content (game list) thumbnails folder,
+	// EmuEx/<system>/thumbnails (see StateThumbnail.hh). Always the
+	// app folder, independent of the Saves location: Backup sends
+	// "<contentName>.thumb" to thumbnails/ under the game's remote
+	// folder, Restore writes it back here so Library/Recent show
+	// it. Empty is derived from shortSystemName at run time.
+	std::string thumbnailRoot;
 	std::string stateExt;
 	// diagnostic log file (plain path in the app media folder); every backup
 	// step is appended and flushed so a crash leaves the last step behind
@@ -105,13 +137,21 @@ struct BackupFolderJob
 	// current game), called on the worker thread; must not touch UI
 	// directly
 	std::function<void(int, int, const std::string &)> progress;
+	// Internal: per-root local listings built once by the all-games
+	// run (root -> (relative path, URI) for root files and each
+	// game's saves/screenshots subfolders, plus the thumbnails
+	// folder's "<game>.thumb" files under thumbnailRoot), so 1000
+	// games in one folder cost one folder enumeration, not one
+	// per game.
+	std::shared_ptr<const std::map<std::string,
+		std::vector<std::pair<std::string, std::string>>>> rootListings;
 };
 
 // Dry run: reports which local files would be overwritten, writes nothing.
 BackupFolderResult planBackupFolderJob(const BackupFolderJob &job,
 	BackupDirection direction = BackupDirection::Backup);
 
-// Synchronously syncs save/state/screenshot files with
+// Synchronously syncs save/state/screenshot/content-thumbnail files with
 // <backupFolder>/<shortSystemName>/<contentName>/... for the job's game,
 // or for every game found locally or in the backup folder when
 // contentName is empty. A failure in one game is counted in errors
@@ -123,5 +163,19 @@ BackupFolderResult planBackupFolderJob(const BackupFolderJob &job,
 // worker thread; does not touch UI. Concurrent calls are serialized.
 BackupFolderResult runBackupFolderJob(const BackupFolderJob &job,
 	bool allowLocalOverwrite, BackupDirection direction = BackupDirection::Backup);
+
+// Startup save adoption: copy this game's save/state files from
+// sourceRoot into destRoot where destRoot does not already have
+// them, keeping the source copies as leftovers. Files already in
+// destRoot always win and are never overwritten; while a destRoot
+// file exists, its sourceRoot leftover is never read, and reads
+// and writes use destRoot so the two never grow independently.
+// Default/App Folder runs ROM folder -> app folder (existing
+// saves from before the app-folder default); explicit Same As
+// Content runs app folder -> ROM folder (Restore before the game
+// was scanned into the Library). Never throws.
+void adoptSavesFrom(IG::ApplicationContext ctx,
+	std::string_view contentName, const std::string &sourceRoot,
+	const std::string &destRoot, std::string_view stateExt);
 
 }

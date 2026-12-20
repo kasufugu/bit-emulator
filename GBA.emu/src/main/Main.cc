@@ -169,7 +169,7 @@ void GbaSystem::applyGamePatches(uint8_t *rom, int &romSize)
 	else if(auto f = FileUtils::fopenUri(ctx, userFilePath(patchesDir, ".ppf"), "rb");
 		f)
 	{
-		log.info("applying UPS patch:{}", userFilePath(patchesDir, ".ppf"));
+		log.info("applying PPF patch:{}", userFilePath(patchesDir, ".ppf"));
 		if(!patchApplyPPF(f, &rom, &romSize))
 		{
 			throw std::runtime_error(std::format("Error applying PPF patch in:\n{}", patchesDir));

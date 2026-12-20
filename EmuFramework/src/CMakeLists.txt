@@ -25,6 +25,7 @@ target_sources(
 	KeyConfig.cc
 	OutputTimingManager.cc
 	RecentContent.cc
+	LibraryContent.cc
 	RewindManager.cc
 	StateThumbnail.cc
 	BackupFolder.cc
@@ -50,11 +51,13 @@ target_sources(
 	gui/LoadProgressView.cc
 	gui/MainMenuView.cc
 	gui/PlaceVControlsView.cc
+	gui/PromoDialogs.cc
 	gui/PlaceVideoView.cc
 	gui/RecentContentView.cc
 	gui/StateSlotView.cc
 	gui/SystemActionsView.cc
 	gui/ThumbnailMenuItem.cc
+	gui/TextHeadingMenuItem.cc
 	gui/SystemOptionView.cc
 	gui/TouchConfigView.cc
 	gui/VideoOptionView.cc

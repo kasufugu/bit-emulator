@@ -82,7 +82,8 @@ public:
 	void removePostedNotifications(JNIEnv *, jobject baseActivity);
 	void handleIntent(ApplicationContext);
 	bool openDocumentTreeIntent(JNIEnv*, ANativeActivity*, jobject baseActivity);
-	bool openDocumentIntent(JNIEnv*, ANativeActivity*, jobject baseActivity);
+	bool openDocumentIntent(JNIEnv*, ANativeActivity*, jobject baseActivity, const char *purpose);
+	bool openImageDocumentIntent(JNIEnv*, ANativeActivity*, jobject baseActivity);
 	bool createDocumentIntent(JNIEnv*, ANativeActivity*, jobject baseActivity);
 	void emplaceFrameTimer(FrameTimer&, Screen&, bool useVariableTime = {});
 	bool requestPermission(ApplicationContext, Permission);

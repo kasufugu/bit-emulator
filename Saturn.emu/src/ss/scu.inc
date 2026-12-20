@@ -264,6 +264,8 @@ static bool HB_FromVDP2, VB_FromVDP2;
 
 static uint8 SCU_MSH2VectorFetch(void)
 {
+ Diag52IntFetch[0]++; Diag53CumIntFetch[0]++; // diag52/diag53
+ Diag62NoteVectorFetch(IVec); // diag62
  uint8 ret = IVec;
 
  if(MDFN_UNLIKELY(ILevel == 0))
@@ -287,6 +289,7 @@ static uint8 SCU_MSH2VectorFetch(void)
 
 static uint8 SCU_SSH2VectorFetch(void)
 {
+ Diag52IntFetch[1]++; Diag53CumIntFetch[1]++; // diag52/diag53
  if(VB_FromVDP2)
   return 0x43;
 
@@ -311,6 +314,12 @@ static INLINE void ABusIRQCheck(void)
 static INLINE void SetInt(unsigned which, bool active)
 {
  const uint32 old_IAsserted = IAsserted;
+
+ if(active && !(old_IAsserted & (1U << which)) && which < 32) // diag52: assertion rising edge
+ {
+  Diag52IntAssert[which]++;
+  if(which < 2) Diag54CumVBAssert[which]++; // diag54: VBIN=0, VBOUT=1 cumulative
+ }
 
  IAsserted &= ~(1U << which);
  IAsserted |= (unsigned)active << which;
@@ -355,6 +364,8 @@ static INLINE void Timer1_Check(void)
  }
 }
 
+static int32 Diag72DmaEndDue = 0; // diag72: deferred L0 completion due ts (0=none)
+static bool Diag72DmaEndPending = false; // diag72
 int32 SCU_SetHBVB(int32 pclocks, bool new_HB_FromVDP2, bool new_VB_FromVDP2)
 {
  const bool HB_Start = (HB_FromVDP2 ^ new_HB_FromVDP2) & new_HB_FromVDP2;
@@ -385,6 +396,7 @@ int32 SCU_SetHBVB(int32 pclocks, bool new_HB_FromVDP2, bool new_VB_FromVDP2)
   }
  }
 
+ if(new_VB_FromVDP2 && !VB_FromVDP2) Diag72VbSyncCatchUp(); // diag72: align CPUs at VBIN edge
  SetInt(SCU_INT_HBIN, new_HB_FromVDP2);
  SetInt(SCU_INT_VBIN, new_VB_FromVDP2);
  SetInt(SCU_INT_VBOUT, !new_VB_FromVDP2);
@@ -403,6 +415,9 @@ int32 SCU_SetHBVB(int32 pclocks, bool new_HB_FromVDP2, bool new_VB_FromVDP2)
 
 static void SCU_AdjustTS(const int32 delta)
 {
+ Diag63AdjustTS(delta); // diag63: keep stored L0 start/prev timestamps in the rebased frame
+ Diag67AdjustTS(delta); // diag67: VBIN origin rebases with it
+ if(Diag72DmaEndPending) Diag72DmaEndDue += delta; // diag72
  SCU_DMA_TimeCounter += delta;
  SCU_DMA_RunUntil += delta;
  for(auto& d : DMALevel)
@@ -881,6 +896,31 @@ static INLINE void BBusRW_DB(uint32 A, uint16* DB, int32* time_thing, int32* dma
 
   if(IsWrite)
   {
+   // PERFDIAG diag16: VDP1 VRAM write bytes by path (perf log), so the
+   // next log shows whether face/texture data arrives via CPU direct
+   // writes, SCU DMA (dma_time_thing, incl. SCU DSP DMA) or SH2 DMA.
+   if(A < 0x05C80000)
+   {
+    if(dma_time_thing != NULL)
+     DiagSH2DynarecVdp1ScuDmaBytes += sizeof(T);
+    else if(sh2_dma_time_thing != NULL)
+     DiagSH2DynarecVdp1Sh2DmaBytes += sizeof(T);
+    else
+     DiagSH2DynarecVdp1CpuBytes += sizeof(T);
+    // PERFDIAG diag17: FNV-1a over (addr, data, path) of every VDP1 VRAM
+    // write, so a dynarec-off run and a dynarec-on run to the same screen
+    // can be compared: same write stream => same hash; corrupted face
+    // data => hash diverges even if the band location is hard to pin down.
+    {
+     unsigned h = DiagSH2DynarecVdp1Hash;
+     const unsigned path = (dma_time_thing != NULL) ? 1 : (sh2_dma_time_thing != NULL) ? 2 : 0;
+     h = (h ^ (A & 0xFFFFF)) * 16777619U;
+     h = (h ^ (unsigned)*DB) * 16777619U;
+     h = (h ^ (path + (sizeof(T) << 4))) * 16777619U;
+     DiagSH2DynarecVdp1Hash = h;
+     DiagSH2DynarecVdp1HashWrites++;
+    } // PERFDIAG diag17
+   } // PERFDIAG diag16
    if(time_thing != NULL)
     VDP1::Write_CheckDrawSlowdown(A, *time_thing);
    else if(sh2_dma_time_thing != NULL)
@@ -1417,7 +1457,11 @@ static bool NextIndirect(DMALevelS* d)
  if(!tmp[0])
   tmp[0] = 0x100000;
 
- return StartDMATransfer(d, tmp[2] & 0x07FFFFFF, tmp[1] & 0x07FFFFFF, tmp[0]);
+ if(!StartDMATransfer(d, tmp[2] & 0x07FFFFFF, tmp[1] & 0x07FFFFFF, tmp[0]))
+  return false;
+ if(d == &DMALevel[0])
+  Diag63NoteL0SubTransfer(tmp[0], 1, tmp[1] & 0x07FFFFFF); // diag63: indirect table entry bytes // diag67: +dst
+ return true;
 }
 
 bool SCU_CheckVDP1HaltKludge(void)
@@ -1486,6 +1530,34 @@ static void CheckDMAStart(DMALevelS* d)
 {
  if(!d->Active && d->GoGoGadget)
  {
+  const sscpu_timestamp_t diag63StartTs = SH7095_mem_timestamp; // diag63: L0 start time (writer/event CPU)
+  DiagSH2DynarecScuDmaStarts++; // PERFDIAG diag16 (perf log)
+  { // diag52: SCU DMA start parameters (indirect: len unknown here, table addr hashed, bytes not summed)
+   const uint32 len52 = (!d->StartByteCount) ? ((d - DMALevel) ? 0x1000 : 0x100000) : d->StartByteCount;
+   unsigned h52 = Diag52ScuDmaHash;
+   h52 = (h52 ^ (unsigned)(d - DMALevel)) * 16777619U;
+   h52 = (h52 ^ d->StartReadAddr) * 16777619U;
+   h52 = (h52 ^ d->StartWriteAddr) * 16777619U;
+   h52 = (h52 ^ len52) * 16777619U;
+   h52 = (h52 ^ (d->Indirect ? 1U : 0U)) * 16777619U;
+   Diag52ScuDmaHash = h52;
+   Diag52ScuDmaStarts++;
+   if(!d->Indirect)
+    Diag52ScuDmaBytes += len52;
+   { unsigned h53 = Diag53CumScuDmaHash; // diag53 cumulative twin
+     h53 = (h53 ^ (unsigned)(d - DMALevel)) * 16777619U;
+     h53 = (h53 ^ d->StartReadAddr) * 16777619U;
+     h53 = (h53 ^ d->StartWriteAddr) * 16777619U;
+     h53 = (h53 ^ len52) * 16777619U;
+     h53 = (h53 ^ (d->Indirect ? 1U : 0U)) * 16777619U;
+     Diag53CumScuDmaHash = h53; Diag53CumScuDmaStarts++;
+     if(!d->Indirect) Diag53CumScuDmaBytes += len52; }
+  }
+  // PERFDIAG diag16: the transfer (incl. indirect table read below)
+  // starts on this write in host order; first advance the lagging SH-2
+  // to the other CPU's timestamp so it cannot read a buffer the other
+  // CPU is still filling in guest time.
+  DiagSH2DynarecCatchUpOther(); // PERFDIAG diag16
   d->GoGoGadget = false;
   d->FinalTransfer = true;
   d->TableReadFunc = NULL;
@@ -1506,6 +1578,8 @@ static void CheckDMAStart(DMALevelS* d)
     if(NextIndirect(d))
     {
      d->Active = true;
+     if(d == &DMALevel[0])
+      Diag63NoteL0Start(diag63StartTs, 1); // diag63
      RecalcDMAHalt();
     }
    }
@@ -1520,6 +1594,11 @@ static void CheckDMAStart(DMALevelS* d)
    else
    {
     d->Active = true;
+    if(d == &DMALevel[0])
+    {
+     Diag63NoteL0Start(diag63StartTs, 0); // diag63
+     Diag63NoteL0SubTransfer((!d->StartByteCount) ? 0x100000 : d->StartByteCount, 0, d->StartWriteAddr); // diag63: direct bytes // diag67: +dst
+    }
     RecalcDMAHalt();
    }
   }
@@ -1598,6 +1677,15 @@ static INLINE void DMA_Write(DMALevelS* d, uint32 DB)
  else
  {
   ne16_wbo_be<T>(WorkRAMH, A & 0xFFFFF, DB >> (((A & 3) ^ (4 - sizeof(T))) << 3));
+  DiagSH2DynarecWriteNotify(0x06000000 | (A & 0xFFFFF), sizeof(T)); // PERFDIAG diag9
+ }
+ // PERFDIAG diag9: B-bus DMA can overwrite shadowed VRAM code
+ if(WriteBus == 1 && DiagSH2DynarecActive())
+ {
+  if(A >= 0x05C00000 && A < 0x05C80000)
+   DiagSH2DynarecVramWrite(0, A - 0x05C00000, sizeof(T));
+  else if(A >= 0x05E00000 && A < 0x05F00000)
+   DiagSH2DynarecVramWrite(1, (A - 0x05E00000) & 0x7FFFF, sizeof(T));
  }
 
  SCU_DMA_TimeCounter -= WriteOverhead;
@@ -1664,8 +1752,28 @@ static INLINE void UpdateDMAInner(DMALevelS* d)
  }
 }
 
+static void Diag72FireDmaEnd(void); // diag72: fwd
+static void Diag72FireDmaEnd(void) // diag72: actual L0 completion notification
+{
+ static const unsigned itab72[3] = { SCU_INT_L0DMA, SCU_INT_L1DMA, SCU_INT_L2DMA };
+ DMALevel[0].Active = false;
+ RecalcDMAHalt();
+ SCU_SetInt(itab72[0], true);
+ SCU_SetInt(itab72[0], false);
+ CheckDMAStart(&DMALevel[0]);
+}
 static void SCU_DoDMAEnd(const unsigned level)
 {
+ if(level == 0 && Diag72DmaEndDelayValue() > 0 && !Diag72DmaEndPending) // diag72: defer notification
+ {
+  Diag72DmaEndPending = true;
+  Diag72DmaEndDue = SH7095_mem_timestamp + Diag72DmaEndDelayValue();
+  Diag72NoteDmaEndDelayed();
+  return;
+ }
+ if(level == 0)
+  Diag63NoteL0End(SH7095_mem_timestamp, DMALevel[0].FinishTime); // diag63: completion-interrupt time vs modelled FinishTime
+ Diag51DmaSyncCatchUp(); // diag51: DMA Sync (default ON): both CPUs aligned before completion interrupt
  static const unsigned itab[3] = { SCU_INT_L0DMA, SCU_INT_L1DMA, SCU_INT_L2DMA };
  //printf("FIN: %08x %08x %u\n", d->CurReadBase, d->CurReadSub, d->ReadUpdate);
  DMALevel[level].Active = false;
@@ -1677,6 +1785,19 @@ static void SCU_DoDMAEnd(const unsigned level)
 
 sscpu_timestamp_t SCU_UpdateDMA(sscpu_timestamp_t timestamp)
 {
+ PerfDiag6::Scope perfDiag6Scope(PerfDiag6::B_SCU); // PERFDIAG diag6
+ if(Diag72DmaEndPending) // diag72
+ {
+  if(timestamp >= Diag72DmaEndDue)
+  {
+   Diag72DmaEndPending = false;
+   Diag63NoteL0End(SH7095_mem_timestamp, DMALevel[0].FinishTime); // diag72: deferred completion time
+   Diag51DmaSyncCatchUp();
+   Diag72FireDmaEnd();
+  }
+  else if(Diag72DmaEndDue < timestamp + DMA_UpdateTimingGran)
+   return Diag72DmaEndDue; // diag72: wake at due time
+ }
  if(timestamp < SH7095_mem_timestamp)
   return SH7095_mem_timestamp;
  //
@@ -1753,6 +1874,7 @@ DSPS DSP;
 
 sscpu_timestamp_t SCU_UpdateDSP(sscpu_timestamp_t timestamp)
 {
+ PerfDiag6::Scope perfDiag6Scope(PerfDiag6::B_SCU); // PERFDIAG diag6
  int32 cycles = timestamp - DSP.LastTS;
  DSP.LastTS = timestamp;
  //
@@ -1925,12 +2047,23 @@ static NO_INLINE NO_CLONE void DMAInstr(void)
    if(WriteBus == 2)
    {
     ne16_wbo_be<uint32>(WorkRAMH, addr & 0xFFFFC, DB);
+    DiagSH2DynarecWriteNotify(0x06000000 | (addr & 0xFFFFC), 4); // PERFDIAG diag9
     addr += addr_add_amount;
     DSP.T0_Until -= 2;
    }
    else if(WriteBus == 1)
    {
     uint16 DB16;
+
+    // PERFDIAG diag12: DSP DMA B-bus writes can overwrite shadowed VRAM
+    // code; notify like the regular SCU DMA path does.
+    if(DiagSH2DynarecActive())
+    {
+     if(addr >= 0x05C00000 && addr < 0x05C80000)
+      DiagSH2DynarecVramWrite(0, addr - 0x05C00000, 4);
+     else if(addr >= 0x05E00000 && addr < 0x05F00000)
+      DiagSH2DynarecVramWrite(1, (addr - 0x05E00000) & 0x7FFFF, 4);
+    }
 
     DB16 = DB >> 16;
     BBusRW_DB<uint16, true>(addr, &DB16, NULL, &DSP.T0_Until);

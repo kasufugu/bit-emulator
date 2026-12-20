@@ -16,6 +16,7 @@
 module;
 #include "libretro.h"
 #include <cstdio>
+#include <cstdlib>
 #include <cmath>
 #include <cstring>
 #include <dlfcn.h>
@@ -37,6 +38,15 @@ module;
 #endif
 
 module system;
+
+// Async Pacing: defined in EmuSystemTask.cc (internal names
+// keep their diag prefix; shared with Saturn.emu).
+// extern "C++" so the declarations are not module-partition mangled
+extern "C++" namespace EmuEx
+{
+void setDiagAsyncPacing(bool); // Full: 1.0x FF-style budget pacing
+void setDiagHybridPacing(bool); // Hybrid: present-wait drop only, catch-up kept
+}
 
 namespace EmuEx
 {
@@ -87,14 +97,6 @@ const char *rendererPluginValue(int mode)
 {
 	return mode == 1 ? "parallel" : "angrylion";
 }
-const char *rendererLabel(int mode)
-{
-	return mode == 1 ? "paraLLEl-RDP (Vulkan)" : "Angrylion";
-}
-// ai-diag: short filesystem-safe ROM slug for report names.
-// Keep only ASCII letters/digits, collapse every other run to
-// one '-', drop the extension, and cap the length so the
-// timestamp/renderer suffix stays readable in a file picker.
 const char *rspPluginValue(int mode)
 {
 	return mode == 1 ? "cxd4" : "parallel";
@@ -167,26 +169,11 @@ void postMessageAsync(N64System *sys, int secs, bool error, const char *msg)
 	});
 }
 
-// i/j-diag breadcrumbs: GLideN64 crashes sometime after the
-// magenta frame; which toast was last is unreadable on device
-// (small text, crash right after), so keep the last stage in a
-// file in the save directory, updated before/after each risky
-// step. Page cache survives a process crash, so the next load
-// can show where the previous run died. j-diag fixes the i-diag
-// display bug: the prev-run label was overwritten by the next
-// loading stage immediately, so it flashed unreadably. Now the
-// prev stage is prepended to every loading label and repeated
-// as a long toast on frame 1. A signal handler also records
-// "CRASH signal N at <stage>" so a native crash is bracketed
-// even if the last breadcrumb write raced it. Written from
-// loader/emu/GL threads, serialized by the frame flow.
-// k-diag crash report: core log is mirrored to a file (truncated
-// each load) so it survives a crash and can be bundled into the
-// report; GL strings are cached on the GL thread for the same
-// reason (report generation runs on UI/loader threads).
-// Product build: diagnostic breadcrumb/report file output removed.
-void diagBreadcrumb(N64System *, const char *) {}
-void diagEnvironBreadcrumb(const char *) {}
+void applyAsyncPacingMode(int mode)
+{
+	setDiagAsyncPacing(mode == 2);
+	setDiagHybridPacing(mode == 1);
+}
 
 char diagGlInfo[512]{"(GL context not created yet)"};
 // l-diag: last HW FBO pixel statistics, cached on the GL thread
@@ -195,73 +182,43 @@ char diagGlInfo[512]{"(GL context not created yet)"};
 char diagHwStats[1536]{"(no HW frame sampled yet this session)"};
 
 
-// ac-diag: breadcrumb load-time environ calls so a crash
-// inside retro_load_game (ab: null RSP plugin call) can be
-// bracketed from the report alone. Load-only (diagInCoreLoad)
-// and de-duplicated against the previous environ breadcrumb,
-// so per-frame environ traffic can never flood the diag log.
-
-
-
-
-
-
-// bs: the same libmain.so ships in the free and Pro packages, so
-// the crash report must not hardcode the free package name. The
-// Android process name is the package name (optionally followed
-// by a ":process" suffix).
-
-
-// s-diag: write a file into Download/BitN64 through MediaStore so
-// the standard Android file picker / Files app can reach it. The
-// save directory lives under Android/data/<package>/, which the
-// default picker cannot browse. MediaStore Downloads needs no
-// permission on API 29+; older devices keep the save-dir copy.
-//
-// t-diag: s-diag crashed on Save Crash Report and wrote nothing
-// to Downloads. Root cause: ContentValues.put(String,String)
-// returns void, but the JNI signature asked for an Object return,
-// so GetMethodID failed with a pending NoSuchMethodError. The
-// code then kept making JNI calls (GetStaticFieldID, more
-// GetMethodIDs, GetObjectClass) with that exception still
-// pending, which ART aborts on. Fix the signature, check and
-// clear the exception after EVERY lookup/call and bail out
-// immediately on failure; the save-dir copy is written before
-// this runs, so a MediaStore failure can never lose the report
-// or crash the app.
-
-
 } // namespace
 
-// u-diag: preserve the most recent real session separately from
-// the current process/load counters. The t report had every
-// counter at zero because it was generated after game end and
-// loadContent reset the counters before reporting the previous
-// run. This summary is refreshed periodically, on close, and on
-// report generation, and is stored in the save directory so it
-// survives process restart/crash.
-const char *vkPacingLabel(int mode)
+// perf15 Fast Mode: derive the VI-side cut from the one
+// toggle. perf20: VI filters off only (all resolutions);
+// VI Skip is the flicker culprit and stays off. Render
+// Skip / Draw Cap toggles were removed in perf21 (user
+// decision 2026-12-19) and stay fixed off.
+void N64System::applyFastMode()
 {
-	return mode == 1 ? "smooth-2frame (ai)" : "stable-1frame (aj default)";
+	diagViSkipMode = 0; // perf20: VI Skip off (flicker culprit)
+	diagViFiltersOffUpscale = fastMode; // perf20: filters off only
+	if(core.vi_skip_set_mode)
+		core.vi_skip_set_mode(diagViSkipMode);
 }
 
-// al-diag: see vkRdpSyncMode in system.ccm.
-const char *vkRdpSyncLabel(int mode)
+// perf23: Fast Mode is on by default only for the heavy
+// internal-render paths. Resolution 2x/4x obviously
+// qualifies; SSAA does too because it doubles the
+// internal factor (1x + SSAA renders 2x) and VI runs
+// before the 1/2 downscale. Plain 1x defaults off.
+// This only resolves the unset state: an explicit user
+// Off (or On) in fastModeSetting is never overridden.
+void N64System::refreshFastModeDefault()
 {
-	return mode == 1 ? "synchronous (ak)" : "async (al default)";
+	if(fastModeSetting < 0)
+		fastMode = isProPackage() && (vkUpscaleMode > 0 || vkSsaaMode == 1);
+	else
+		fastMode = fastModeSetting == 1;
+	applyFastMode();
 }
+
 
 // am-diag: paraLLEl-RDP upscaling. Core option values are
 // 1x/2x/4x/8x only; 8x is not offered (readback cost).
 const char *vkUpscaleValue(int mode)
 {
 	return mode == 2 ? "4x" : mode == 1 ? "2x" : "1x";
-}
-
-// ao-diag: see vkPresentMode in system.ccm.
-const char *vkPresentLabel(int mode)
-{
-	return mode == 1 ? "direct-gl-interop (aq diag)" : "readback (default)";
 }
 
 // av-diag: SSAA doubles the internal render factor over the
@@ -283,317 +240,6 @@ const char *vkEffectiveUpscaleValue(int upscaleMode, int ssaaMode)
 	return upscaleMode == 2 ? "8x" : upscaleMode == 1 ? "4x" : "2x";
 }
 
-const char *vkSsaaLabel(int upscaleMode, int ssaaMode)
-{
-	if(ssaaMode != 1)
-		return "off (default)";
-	return upscaleMode == 2 ? "on (8x render -> 4x output)"
-		: upscaleMode == 1 ? "on (4x render -> 2x output)"
-		: "on (2x render -> 1x output)";
-}
-
-// bc-diag: paraLLEl VI filter bitmask label (see
-// vkViFilterMask in system.ccm).
-std::string vkViFilterLabel(int mask)
-{
-	auto onOff = [](int m, int bit) { return (m & bit) ? "on" : "off"; };
-	return std::format("aa:{} bilinear:{} divot:{} gamma:{} dither:{}",
-		onOff(mask, 1), onOff(mask, 2), onOff(mask, 4),
-		onOff(mask, 8), onOff(mask, 16));
-}
-
-// az-diag: coreRun internal breakdown helpers (see the
-// diagAz fields in system.ccm). Two steady_clock reads per
-// frontend callback; input polling is the most frequent
-// callback (~tens per frame), so the added cost is well
-// under 0.01ms/frame and cannot move the speed it measures.
-// Nested callbacks (none expected) would double-count the
-// inner span as gap; the totals still sum to ~coreRun, so
-// any such distortion is visible in the report itself.
-int64_t diagAzNowNs()
-{
-	return std::chrono::duration_cast<std::chrono::nanoseconds>(
-		std::chrono::steady_clock::now().time_since_epoch()).count();
-}
-
-struct DiagAzCb
-{
-	N64System *sys{};
-	int cat{};
-	int64_t startNs{};
-	bool active{};
-	DiagAzCb(N64System *sys_, int cat_): sys{sys_}, cat{cat_}
-	{
-		if(!sys || !sys->diagAzInCoreRun)
-			return;
-		active = true;
-		startNs = diagAzNowNs();
-		double gapMs = double(startNs - sys->diagAzMarkNs) / 1e6;
-		if(gapMs < 0)
-			gapMs = 0;
-		if(!sys->diagAzSeenCallback)
-		{
-			sys->diagAzFrameFirstGapMs = gapMs;
-			sys->diagAzSeenCallback = true;
-		}
-		else
-			sys->diagAzFrameInternalGapMs += gapMs;
-		sys->diagAzFrameLongestGapMs =
-			std::max(sys->diagAzFrameLongestGapMs, gapMs);
-		sys->diagAzFrameGapCount++;
-	}
-	~DiagAzCb()
-	{
-		if(!active)
-			return;
-		int64_t endNs = diagAzNowNs();
-		double ms = double(endNs - startNs) / 1e6;
-		if(ms < 0)
-			ms = 0;
-		sys->diagAzFrameCbMs[cat] += ms;
-		sys->diagAzFrameCbCount[cat]++;
-		sys->diagAzMarkNs = endNs;
-	}
-};
-
-void diagAzBegin(N64System *sys)
-{
-	sys->diagAzFrameCbMs = {};
-	sys->diagAzFrameCbCount = {};
-	sys->diagAzFrameFirstGapMs = 0;
-	sys->diagAzFrameInternalGapMs = 0;
-	sys->diagAzFrameLongestGapMs = 0;
-	sys->diagAzFrameGapCount = 0;
-	sys->diagAzSeenCallback = false;
-	sys->diagAzInCoreRun = true;
-	sys->diagAzMarkNs = diagAzNowNs();
-}
-
-void diagAzEnd(N64System *sys, double coreMs)
-{
-	double tailMs = sys->diagAzSeenCallback
-		? double(diagAzNowNs() - sys->diagAzMarkNs) / 1e6 : 0;
-	if(tailMs < 0)
-		tailMs = 0;
-	if(!sys->diagAzSeenCallback)
-		sys->diagAzFrameFirstGapMs = coreMs; // no boundary seen
-	sys->diagAzInCoreRun = false;
-	if(coreMs > 50.0)
-		return; // trimmed out, same rule as coreRun stats
-	sys->diagAzFrames++;
-	if(sys->diagAzSeenCallback)
-		sys->diagAzCallbackFrames++;
-	for(int i = 0; i < 7; i++)
-	{
-		sys->diagAzCbMsTotal[i] += sys->diagAzFrameCbMs[i];
-		sys->diagAzCbCount[i] += sys->diagAzFrameCbCount[i];
-		// per-frame category total as the max sample; a
-		// single callback longer than that cannot hide
-		sys->diagAzCbMsMax[i] = std::max(sys->diagAzCbMsMax[i],
-			sys->diagAzFrameCbMs[i]);
-	}
-	sys->diagAzFirstGapMsTotal += sys->diagAzFrameFirstGapMs;
-	sys->diagAzInternalGapMsTotal += sys->diagAzFrameInternalGapMs;
-	sys->diagAzTailGapMsTotal += tailMs;
-	sys->diagAzLongestGapMsTotal += sys->diagAzFrameLongestGapMs;
-	sys->diagAzLongestGapMsMax = std::max(sys->diagAzLongestGapMsMax,
-		sys->diagAzFrameLongestGapMs);
-	sys->diagAzGapCountTotal += sys->diagAzFrameGapCount;
-	if(coreMs > 14.0)
-	{
-		sys->diagAzSlowFrames++;
-		sys->diagAzSlowCoreMsTotal += coreMs;
-		for(int i = 0; i < 7; i++)
-			sys->diagAzSlowCbMsTotal[i] += sys->diagAzFrameCbMs[i];
-		sys->diagAzSlowFirstGapMsTotal += sys->diagAzFrameFirstGapMs;
-		sys->diagAzSlowInternalGapMsTotal += sys->diagAzFrameInternalGapMs;
-		sys->diagAzSlowTailGapMsTotal += tailMs;
-		sys->diagAzSlowLongestGapMsTotal += sys->diagAzFrameLongestGapMs;
-	}
-}
-
-std::string diagAzLines(const N64System &sys, const char *prefix)
-{
-	double n = sys.diagAzFrames > 0 ? sys.diagAzFrames : 1;
-	double sn = sys.diagAzSlowFrames > 0 ? sys.diagAzSlowFrames : 1;
-	auto cb = [&](const std::array<double, 7> &totals, double denom)
-	{
-		return std::format(
-			"env:{:.3f} video:{:.3f} audio:{:.3f} input:{:.3f} vkIface:{:.3f} waitSync:{:.3f} lockQueue:{:.3f}",
-			totals[0] / denom, totals[1] / denom, totals[2] / denom,
-			totals[3] / denom, totals[4] / denom, totals[5] / denom,
-			totals[6] / denom);
-	};
-	return std::format(
-		"{}coreRun breakdown (bg, trimmed n:{} cbFrames:{}): firstGap:{:.3f} internalGap:{:.3f} tailGap:{:.3f} longestGap avg:{:.3f} max:{:.3f} gaps/frame:{:.1f} cb ms/frame {}\n"
-		"{}coreRun cb counts/frame (bi): env:{:.2f} video:{:.2f} audio:{:.2f} input:{:.2f} vkIface:{:.2f} waitSync:{:.2f} lockQueue:{:.2f} cb frame-total max ms env:{:.2f} video:{:.2f} audio:{:.2f} input:{:.2f} vkIface:{:.2f} waitSync:{:.2f} lockQueue:{:.2f}\n"
-		"{}coreRun slow frames (bg, >14ms n:{} core avg:{:.2f}): firstGap:{:.3f} internalGap:{:.3f} tailGap:{:.3f} longestGap:{:.3f} cb ms/frame {}\n",
-		prefix, sys.diagAzFrames, sys.diagAzCallbackFrames,
-		sys.diagAzFirstGapMsTotal / n,
-		sys.diagAzInternalGapMsTotal / n,
-		sys.diagAzTailGapMsTotal / n,
-		sys.diagAzLongestGapMsTotal / n,
-		sys.diagAzLongestGapMsMax,
-		double(sys.diagAzGapCountTotal) / n,
-		cb(sys.diagAzCbMsTotal, n),
-		prefix,
-		double(sys.diagAzCbCount[0]) / n,
-		double(sys.diagAzCbCount[1]) / n,
-		double(sys.diagAzCbCount[2]) / n,
-		double(sys.diagAzCbCount[3]) / n,
-		double(sys.diagAzCbCount[4]) / n,
-		double(sys.diagAzCbCount[5]) / n,
-		double(sys.diagAzCbCount[6]) / n,
-		sys.diagAzCbMsMax[0], sys.diagAzCbMsMax[1],
-		sys.diagAzCbMsMax[2], sys.diagAzCbMsMax[3],
-		sys.diagAzCbMsMax[4], sys.diagAzCbMsMax[5],
-		sys.diagAzCbMsMax[6],
-		prefix, sys.diagAzSlowFrames,
-		sys.diagAzSlowCoreMsTotal / sn,
-		sys.diagAzSlowFirstGapMsTotal / sn,
-		sys.diagAzSlowInternalGapMsTotal / sn,
-		sys.diagAzSlowTailGapMsTotal / sn,
-		sys.diagAzSlowLongestGapMsTotal / sn,
-		cb(sys.diagAzSlowCbMsTotal, sn));
-}
-
-// ak-diag: trimmed jitter lines shared by the session summary
-// and the crash report. Samples over 50ms (menu/pause/state
-// save) are excluded from the averages and counted separately;
-// drawn/skip separates presented frames from catch-up skip
-// frames, which is where repeat-then-jump judder shows up.
-std::string diagVkTrimmedLines(const N64System &sys, const char *prefix)
-{
-	auto stats = [](int count, double total, double sqTotal)
-	{
-		double n = count > 0 ? count : 1;
-		double mean = total / n;
-		double var = sqTotal / n - mean * mean;
-		return std::pair{mean, var > 0 ? std::sqrt(var) : 0.0};
-	};
-	auto [intMean, intSd] = stats(sys.diagVkIntervalTrimCount,
-		sys.diagVkIntervalTrimMsTotal, sys.diagVkIntervalTrimMsSqTotal);
-	auto [coreMean, coreSd] = stats(sys.diagVkCoreRunTrimCount,
-		sys.diagVkCoreRunTrimMsTotal, sys.diagVkCoreRunTrimMsSqTotal);
-	auto [workMean, workSd] = stats(sys.diagVkWorkTrimCount,
-		sys.diagVkWorkTrimMsTotal, sys.diagVkWorkTrimMsSqTotal);
-	double frames = sys.diagFrameCount > 0 ? sys.diagFrameCount : 1;
-	return std::format(
-		"{}jitter trimmed (<=50ms, drawn-to-drawn): interval avg:{:.2f}ms sd:{:.2f} max:{:.2f} over20ms:{} over25ms:{} n:{} excluded:{} hist<=17/20/25/34/50:{}/{}/{}/{}/{} coreRun avg:{:.2f} sd:{:.2f} max:{:.2f} excluded:{} work avg:{:.2f} sd:{:.2f} max:{:.2f} excluded:{} audioFlush avg:{:.3f} max:{:.2f}\n"
-		"{}frames drawn:{} skip:{} harvested:{} seqGap:{} unchanged:{}\n",
-		prefix, intMean, intSd, sys.diagVkIntervalTrimMsMax,
-		sys.diagVkIntervalTrimOver20, sys.diagVkIntervalTrimOver25,
-		sys.diagVkIntervalTrimCount, sys.diagVkIntervalExcluded,
-		sys.diagVkIntervalHist[0], sys.diagVkIntervalHist[1],
-		sys.diagVkIntervalHist[2], sys.diagVkIntervalHist[3],
-		sys.diagVkIntervalHist[4],
-		coreMean, coreSd, sys.diagVkCoreRunTrimMsMax,
-		sys.diagVkCoreRunExcluded,
-		workMean, workSd, sys.diagVkWorkTrimMsMax,
-		sys.diagVkWorkExcluded,
-		sys.diagVkAudioFlushMsTotal / frames,
-		sys.diagVkAudioFlushMsMax,
-		prefix, sys.diagVkDrawnFrames, sys.diagVkSkipFrames,
-		sys.diagVkHarvested, sys.diagVkSeqGapFrames,
-		sys.diagVkUnchangedPresents);
-}
-
-std::string N64System::diagSessionSummary(const char *why) const
-{
-	std::time_t now = std::time(nullptr);
-	char timeBuff[64]{};
-	std::strftime(timeBuff, sizeof(timeBuff), "%Y-%m-%d %H:%M:%S %z",
-		std::localtime(&now));
-	std::string out;
-	out += std::format("snapshot: {} ({})\n", timeBuff, why ? why : "");
-	out += std::format("content: {}\n",
-		diagSessionContent.size() ? diagSessionContent
-			: contentFileName().size() ? std::string{contentFileName()}
-			: "(none loaded)");
-	out += std::format("renderer: {} rsp: {} vi overlay: {} threads: {} extraMemDisabled: {} gl state restore: {} depth mode: {} present mode: {} glide preset: {} isolation: {}\n",
-		rendererLabel(diagSessionRendererMode),
-		rspPluginValue(diagSessionRspMode),
-		viOverlayValue(diagSessionViOverlayMode),
-		threadValue(diagSessionThreadMode),
-		extraMemValue(diagSessionDisableExtraMem),
-		diagSessionGlStateRestore ? "on" : "off (A/B)",
-		diagSessionDepthMode, diagSessionPresentMode, diagSessionGlidePreset,
-		diagSessionIsolationMode);
-	out += std::format("game loaded: {} core started: {} frames: {}\n",
-		gameLoaded, coreStarted, diagFrameCount);
-	out += std::format("presented: {} near-black: {} unpresented: {} dupe(NULL): {} black held: {} max black streak: {}\n",
-		diagPresentedFrames, diagBlackFrames, diagUnpresentedRuns,
-		diagDupeFrames, diagBlackHeld, diagBlackStreakMax);
-	out += std::format("nominal fps: {:.3f} core sample rate: {:.1f} frontend forced rate: 44100\n",
-		fps, coreSampleRate);
-	out += std::format("effective speed (last window): {:.2f} fps ({:.1f}%) audio {:.0f} frames/sec\n",
-		diagSpeedFps, diagSpeedPct, diagAudioFramesPerSec);
-	out += std::format("effective speed (session): {:.2f} fps ({:.1f}%) over {:.1f}s audio {:.0f} frames/sec\n",
-		diagSessionFps, diagSessionSpeedPct, diagSessionElapsedSec,
-		diagSessionAudioFramesPerSec);
-	out += std::format("audio frames total: {} last run: {} max run: {} zero-audio runs: {} (late {})\n",
-		diagAudioFramesTotal, diagAudioFramesLast, diagAudioFramesMax,
-		diagAudioZeroRuns, diagAudioZeroRunsLate);
-	out += std::format("audio peak: {} clipped samples: {} buffer fill max: {}% capacity: {} frames overrun writes: {} dropped frames: {}\n",
-		diagAudioPeak, diagAudioClippedSamples,
-		diagAudioBufferFillMaxPct, diagAudioBufferCapacityFrames,
-		diagAudioOverrunWrites, diagAudioDroppedFrames);
-	out += std::format("audio pop guard (as): splice fades: {} underrun suspects: {} silence inserted: {} buffer fill min: {}% last: {}%\n",
-		diagAudioSpliceFades, diagAudioUnderrunSuspects,
-		diagAudioSilenceInserted, diagAudioBufferFillMinPct,
-		diagAudioBufferFillLastPct);
-	out += std::format("audio drc (as): chunks: {} frames delta: {} ratio permille min: {} max: {} last: {}\n",
-		diagAudioDrcChunks, diagAudioDrcFramesDelta,
-		diagAudioDrcRatioMinPermille, diagAudioDrcRatioMaxPermille,
-		int(audioDrcRatio * 1000.));
-	out += std::format("hw stats: {}\n", diagHwStats);
-	out += std::format("vulkan: status:{} set_image:{} readback ok:{} fail:{} last:{}x{} format:{} present:async-ring pacing:{} rdpSync:{} upscale:{} ssaa:{} viFilter:{} harvested:{} inFlight:{} delay:{} waits:{} pollHits:{} pollMisses:{} shortWaits:{}/{} waitSyncCalls:{} droppedStale:{} unchangedPresents:{} stagingCached:{} stagingCoherent:{} memType:{} memFlags:{:#x}\n",
-		diagVkStatus, diagVkSetImageCount, diagVkReadbackOk,
-		diagVkReadbackFail, diagVkLastWidth, diagVkLastHeight,
-		diagVkLastFormat, vkPacingLabel(vkPacingMode), vkRdpSyncLabel(diagSessionVkRdpSyncMode), vkUpscaleValue(diagSessionVkUpscaleMode), vkSsaaLabel(diagSessionVkUpscaleMode, diagSessionVkSsaaMode), vkViFilterLabel(diagSessionVkViFilterMask),
-		diagVkHarvested, diagVkInFlight,
-		diagVkPresentDelay, diagVkFenceWaits, diagVkFencePollHits,
-		diagVkPollMisses, diagVkShortWaitHits, diagVkShortWaits,
-		diagVkWaitSyncCalls, diagVkDroppedStale,
-		diagVkUnchangedPresents, diagVkStagingCached,
-		diagVkStagingCoherent, diagVkMemoryType, diagVkMemoryFlags);
-	out += std::format("vulkan direct present: mode:{} active:{} slots:{} submitted:{} presented:{} dropped:{} waits:{} waitMs:{:.1f} pollHits:{} pollMisses:{} probe:{} fallback:{}\n",
-		vkPresentLabel(diagSessionVkPresentMode), diagVkDirectActive,
-		diagVkDirectSlots, diagVkDirectSubmitted, diagVkDirectPresented,
-		diagVkDirectDropped, diagVkDirectWaits, diagVkDirectWaitMsTotal,
-		diagVkDirectPollHits, diagVkDirectPollMisses,
-		diagVkDirectProbe, diagVkDirectFallback);
-	{
-		double frames = diagFrameCount > 0 ? diagFrameCount : 1;
-		double harvested = diagVkHarvested > 0 ? diagVkHarvested : 1;
-		out += std::format("vulkan timing avg ms: coreRun:{:.3f} capture:{:.3f} fenceWait:{:.3f} convert:{:.3f} waitSync:{:.3f} (per frame; convert per harvested)\n",
-			diagVkCoreRunMsTotal / frames, diagVkCaptureMsTotal / frames,
-			diagVkFenceWaitMsTotal / frames,
-			diagVkConvertMsTotal / harvested,
-			diagVkWaitSyncMsTotal / frames);
-	}
-	{
-		double n = diagVkFrameIntervalCount > 0 ? diagVkFrameIntervalCount : 1;
-		double mean = diagVkFrameIntervalMsTotal / n;
-		double var = diagVkFrameIntervalMsSqTotal / n - mean * mean;
-		double sd = var > 0 ? std::sqrt(var) : 0;
-		double coreMean = diagVkCoreRunMsTotal / (diagFrameCount > 0 ? diagFrameCount : 1);
-		double coreVar = diagVkCoreRunMsSqTotal / (diagFrameCount > 0 ? diagFrameCount : 1)
-			- coreMean * coreMean;
-		double coreSd = coreVar > 0 ? std::sqrt(coreVar) : 0;
-		out += std::format("vulkan jitter: frameInterval avg:{:.2f}ms sd:{:.2f} max:{:.2f} over20ms:{} over25ms:{} n:{} coreRun sd:{:.2f} max:{:.2f}\n",
-			mean, sd, diagVkFrameIntervalMsMax,
-			diagVkFrameIntervalOver20, diagVkFrameIntervalOver25,
-			diagVkFrameIntervalCount, coreSd, diagVkCoreRunMsMax);
-	}
-	out += diagVkTrimmedLines(*this, "vulkan ");
-	out += diagAzLines(*this, "vulkan ");
-	return out;
-}
-
-
-
-
 namespace
 {
 
@@ -606,10 +252,8 @@ void retroLog(enum retro_log_level level, const char *fmt, ...)
 	va_start(ap, fmt);
 	vsnprintf(buff, sizeof(buff), fmt, ap);
 	va_end(ap);
-	// core is chatty at debug/info; keep warnings and above, plus
-	// anything that looks like an error at info level is lost, so
-	// also keep info during the spike for device diagnosis
-	if(level >= RETRO_LOG_INFO)
+	// core is chatty at debug/info; keep warnings and above
+	if(level >= RETRO_LOG_WARN)
 		N64System::log.info("[core:{}] {}", (int)level, buff);
 }
 
@@ -963,14 +607,12 @@ VkFrontend *vkOf(N64System *sys)
 	return sys ? static_cast<VkFrontend*>(sys->vkState) : nullptr;
 }
 
-void vkSetStatus(N64System *sys, std::string status, bool breadcrumb = false)
+void vkSetStatus(N64System *sys, std::string status)
 {
 	if(!sys)
 		return;
 	sys->diagVkStatus = status;
-	N64System::log.info("af-diag Vulkan: {}", status);
-	if(breadcrumb)
-		diagBreadcrumb(sys, ("Vulkan: " + status).c_str());
+	N64System::log.info("Vulkan: {}", status);
 }
 
 bool vkLoadLoader(N64System *sys, VkFrontend &vk)
@@ -981,7 +623,7 @@ bool vkLoadLoader(N64System *sys, VkFrontend &vk)
 	if(!vk.lib)
 	{
 		vkSetStatus(sys, std::format("dlopen libvulkan.so failed: {}",
-			dlerror() ? dlerror() : "?"), true);
+			dlerror() ? dlerror() : "?"));
 		return false;
 	}
 	vk.getInstanceProcAddr = reinterpret_cast<PFN_vkGetInstanceProcAddr>(
@@ -990,7 +632,7 @@ bool vkLoadLoader(N64System *sys, VkFrontend &vk)
 		dlsym(vk.lib, "vkCreateInstance"));
 	if(!vk.getInstanceProcAddr || !vk.createInstance)
 	{
-		vkSetStatus(sys, "libvulkan.so missing vkGetInstanceProcAddr/vkCreateInstance", true);
+		vkSetStatus(sys, "libvulkan.so missing vkGetInstanceProcAddr/vkCreateInstance");
 		return false;
 	}
 	if(auto enumerateVersion = reinterpret_cast<PFN_vkEnumerateInstanceVersion>(
@@ -1039,7 +681,7 @@ bool vkProbe(N64System *sys, VkFrontend &vk)
 	if(auto result = vk.createInstance(&createInfo, nullptr, &instance);
 		result != VK_SUCCESS || !instance)
 	{
-		vkSetStatus(sys, std::format("probe vkCreateInstance failed VkResult:{}", int(result)), true);
+		vkSetStatus(sys, std::format("probe vkCreateInstance failed VkResult:{}", int(result)));
 		return false;
 	}
 	auto destroyInstance = reinterpret_cast<PFN_vkDestroyInstance>(
@@ -1091,7 +733,7 @@ bool vkProbe(N64System *sys, VkFrontend &vk)
 	}
 	if(destroyInstance)
 		destroyInstance(instance, nullptr);
-	vkSetStatus(sys, std::format("probe {}: {}", ok ? "ok" : "failed", detail), true);
+	vkSetStatus(sys, std::format("probe {}: {}", ok ? "ok" : "failed", detail));
 	return ok;
 }
 
@@ -1100,7 +742,6 @@ void vkSetImage(void *handle, const RetroVulkanImage *image,
 	uint32_t srcQueueFamily)
 {
 	auto *vk = static_cast<VkFrontend*>(handle);
-	DiagAzCb azCb{vk ? vk->sys : nullptr, 4};
 	if(!vk || !vk->sys)
 		return;
 	vk->sys->diagVkSetImageCount++;
@@ -1130,7 +771,6 @@ void vkSetImage(void *handle, const RetroVulkanImage *image,
 uint32_t vkGetSyncIndex(void *handle)
 {
 	auto *vk = static_cast<VkFrontend*>(handle);
-	DiagAzCb azCb{vk ? vk->sys : nullptr, 4};
 	return vk ? vk->syncIndex : 0;
 }
 
@@ -1143,7 +783,6 @@ void vkSetCommandBuffers(void *handle, uint32_t numCmd,
 	const VkCommandBuffer *cmd)
 {
 	auto *vk = static_cast<VkFrontend*>(handle);
-	DiagAzCb azCb{vk ? vk->sys : nullptr, 4};
 	if(!vk)
 		return;
 	vk->pendingCmdBuffers.clear();
@@ -1156,7 +795,6 @@ void vkSetCommandBuffers(void *handle, uint32_t numCmd,
 void vkWaitSyncIndex(void *handle)
 {
 	auto *vk = static_cast<VkFrontend*>(handle);
-	DiagAzCb azCb{vk ? vk->sys : nullptr, 5};
 	if(!vk || !vk->ready || !vk->waitForFences)
 		return;
 	auto fence = vk->syncFences[vk->syncIndex % vkSyncSlots];
@@ -1175,7 +813,6 @@ void vkWaitSyncIndex(void *handle)
 void vkLockQueue(void *handle)
 {
 	auto *vk = static_cast<VkFrontend*>(handle);
-	DiagAzCb azCb{vk ? vk->sys : nullptr, 6};
 	if(vk)
 		vk->queueMutex.lock();
 }
@@ -1190,7 +827,6 @@ void vkUnlockQueue(void *handle)
 void vkSetSignalSemaphore(void *handle, VkSemaphore semaphore)
 {
 	auto *vk = static_cast<VkFrontend*>(handle);
-	DiagAzCb azCb{vk ? vk->sys : nullptr, 4};
 	if(vk)
 		vk->pendingSignalSemaphore = semaphore;
 }
@@ -1269,13 +905,6 @@ bool envCallbackInner(unsigned cmd, void *data)
 				return false;
 			auto fmt = *(retro_pixel_format*)data;
 			{
-				char buff[96];
-				std::snprintf(buff, sizeof(buff),
-					"environ SET_PIXEL_FORMAT fmt:%d accepted:%d",
-					int(fmt),
-					fmt == RETRO_PIXEL_FORMAT_XRGB8888
-						|| fmt == RETRO_PIXEL_FORMAT_RGB565);
-				diagEnvironBreadcrumb(buff);
 			}
 			if(fmt != RETRO_PIXEL_FORMAT_XRGB8888 && fmt != RETRO_PIXEL_FORMAT_RGB565)
 				return false;
@@ -1329,13 +958,6 @@ bool envCallbackInner(unsigned cmd, void *data)
 				gN64->hwRenderRequested = true;
 				gN64->vkActive = true;
 				gN64->diagHwRenderType = type;
-				char buff[160];
-				std::snprintf(buff, sizeof(buff),
-					"environ SET_HW_RENDER accepted Vulkan versionRaw:%u depth:%d stencil:%d bottomLeft:%d cache:%d",
-					hw->version_major,
-					int(hw->depth), int(hw->stencil),
-					int(hw->bottom_left_origin), int(hw->cache_context));
-				diagEnvironBreadcrumb(buff);
 				N64System::log.info("SET_HW_RENDER accepted Vulkan (paraLLEl diag) versionRaw:{}",
 					hw->version_major);
 				return true;
@@ -1345,15 +967,6 @@ bool envCallbackInner(unsigned cmd, void *data)
 				gN64->diagHwRenderRefused = true;
 				gN64->diagHwRenderType = type;
 			}
-			char buff[192];
-			std::snprintf(buff, sizeof(buff),
-				"environ SET_HW_RENDER refused type:%d depth:%d stencil:%d bottomLeft:%d cache:%d appliedRenderer:%s",
-				type, hw ? int(hw->depth) : -1,
-				hw ? int(hw->stencil) : -1,
-				hw ? int(hw->bottom_left_origin) : -1,
-				hw ? int(hw->cache_context) : -1,
-				gN64 ? rendererPluginValue(gN64->appliedRendererMode) : "?");
-			diagEnvironBreadcrumb(buff);
 			N64System::log.info("SET_HW_RENDER refused type:{} (GLideN64 cut; Vulkan only for paraLLEl diag load)",
 				type);
 			return false;
@@ -1371,8 +984,6 @@ bool envCallbackInner(unsigned cmd, void *data)
 				|| negotiation->interface_type
 					!= RETRO_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_VULKAN)
 			{
-				diagEnvironBreadcrumb(
-					"environ SET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE refused");
 				return false;
 			}
 			if(!gN64->vkState)
@@ -1384,17 +995,9 @@ bool envCallbackInner(unsigned cmd, void *data)
 			auto &vk = *vkOf(gN64);
 			vk.negotiation = *negotiation;
 			vk.hasNegotiation = true;
-			char buff[192];
-			std::snprintf(buff, sizeof(buff),
-				"environ SET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE v%u getAppInfo:%d createDevice:%d destroyDevice:%d",
-				negotiation->interface_version,
-				negotiation->get_application_info != nullptr,
-				negotiation->create_device != nullptr,
-				negotiation->destroy_device != nullptr);
-			diagEnvironBreadcrumb(buff);
 			bool created = gN64->createVulkanContextForDiag();
 			// Report acceptance of the interface itself; device
-			// creation failure is in diagVkStatus/breadcrumb and
+			// creation failure is in diagVkStatus and
 			// triggers the Angrylion fallback after load_game.
 			(void)created;
 			return true;
@@ -1407,14 +1010,10 @@ bool envCallbackInner(unsigned cmd, void *data)
 				gN64->createVulkanContextForDiag();
 			if(!gN64->vkReady)
 			{
-				diagEnvironBreadcrumb(
-					"environ GET_HW_RENDER_INTERFACE failed: Vulkan context not ready");
 				*(void**)data = nullptr;
 				return false;
 			}
 			*(void**)data = &vkOf(gN64)->iface;
-			diagEnvironBreadcrumb(
-				"environ GET_HW_RENDER_INTERFACE returned Vulkan interface v5");
 			return true;
 		}
 		case RETRO_ENVIRONMENT_GET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_SUPPORT:
@@ -1612,11 +1211,14 @@ bool envCallbackInner(unsigned cmd, void *data)
 				// bc-diag: VI filters individually. Unpinned,
 				// the core enabled all five; pin each to its
 				// bit in vkViFilterMask (all on by default).
-				{"mupen64plus-parallel-rdp-divot-filter", (gN64->vkViFilterMask & 4) ? "True" : "False"},
-				{"mupen64plus-parallel-rdp-gamma-dither", (gN64->vkViFilterMask & 8) ? "True" : "False"},
-				{"mupen64plus-parallel-rdp-vi-aa", (gN64->vkViFilterMask & 1) ? "True" : "False"},
-				{"mupen64plus-parallel-rdp-vi-bilinear", (gN64->vkViFilterMask & 2) ? "True" : "False"},
-				{"mupen64plus-parallel-rdp-dither-filter", (gN64->vkViFilterMask & 16) ? "True" : "False"},
+				// perf16: Fast Mode turns all VI filters off
+				// at every resolution incl. 1x. Normal form
+				// (Fast Mode off) keeps the all-on mask.
+				{"mupen64plus-parallel-rdp-divot-filter", gN64->diagViFiltersOffUpscale ? "False" : (gN64->vkViFilterMask & 4) ? "True" : "False"},
+				{"mupen64plus-parallel-rdp-gamma-dither", gN64->diagViFiltersOffUpscale ? "False" : (gN64->vkViFilterMask & 8) ? "True" : "False"},
+				{"mupen64plus-parallel-rdp-vi-aa", gN64->diagViFiltersOffUpscale ? "False" : (gN64->vkViFilterMask & 1) ? "True" : "False"},
+				{"mupen64plus-parallel-rdp-vi-bilinear", gN64->diagViFiltersOffUpscale ? "False" : (gN64->vkViFilterMask & 2) ? "True" : "False"},
+				{"mupen64plus-parallel-rdp-dither-filter", gN64->diagViFiltersOffUpscale ? "False" : (gN64->vkViFilterMask & 16) ? "True" : "False"},
 			};
 			for(auto &opt : opts)
 			{
@@ -1638,12 +1240,6 @@ bool envCallbackInner(unsigned cmd, void *data)
 					|| opt.key == "mupen64plus-parallel-rdp-downscaling"
 					|| opt.key == "mupen64plus-parallel-rdp-vi-aa")
 					{
-						char buff[128];
-						std::snprintf(buff, sizeof(buff),
-							"environ GET_VARIABLE %.*s=%s",
-							int(opt.key.size()), opt.key.data(),
-							opt.value);
-						diagEnvironBreadcrumb(buff);
 					}
 					return true;
 				}
@@ -1703,13 +1299,11 @@ bool envCallbackInner(unsigned cmd, void *data)
 
 bool envCallback(unsigned cmd, void *data)
 {
-	DiagAzCb azCb{gN64, 0};
 	return envCallbackInner(cmd, data);
 }
 
 void videoCallback(const void *data, unsigned width, unsigned height, size_t pitch)
 {
-	DiagAzCb azCb{gN64, 1};
 	if(!gN64)
 		return;
 	if(!data)
@@ -1729,7 +1323,6 @@ void videoCallback(const void *data, unsigned width, unsigned height, size_t pit
 
 void audioSampleCallback(int16_t left, int16_t right)
 {
-	DiagAzCb azCb{gN64, 2};
 	if(gN64)
 	{
 		gN64->audioBuff.push_back(left);
@@ -1739,7 +1332,6 @@ void audioSampleCallback(int16_t left, int16_t right)
 
 size_t audioBatchCallback(const int16_t *data, size_t frames)
 {
-	DiagAzCb azCb{gN64, 2};
 	if(gN64 && data && frames)
 		gN64->audioBuff.insert(gN64->audioBuff.end(), data, data + frames * 2);
 	return frames;
@@ -1747,12 +1339,10 @@ size_t audioBatchCallback(const int16_t *data, size_t frames)
 
 void inputPollCallback()
 {
-	DiagAzCb azCb{gN64, 3};
 }
 
 int16_t inputStateCallback(unsigned port, unsigned device, unsigned index, unsigned id)
 {
-	DiagAzCb azCb{gN64, 3};
 	if(!gN64 || port >= 2)
 		return 0;
 	if(device == RETRO_DEVICE_ANALOG)
@@ -2785,7 +2375,6 @@ void vkDirectFallback(N64System *sys, VkFrontend &vk, std::string reason)
 	sys->diagVkDirectActive = false;
 	sys->diagVkDirectFallback = reason;
 	N64System::log.warn("ao-diag direct present fallback to readback: {}", reason);
-	diagBreadcrumb(sys, ("direct present fallback: " + reason).c_str());
 }
 
 void vkDestroyDirectSlots(N64System *sys, VkFrontend &vk)
@@ -3166,7 +2755,6 @@ bool vkSetupDirectSlots(N64System *sys, VkFrontend &vk, EmuVideo &video,
 	sys->diagVkDirectActive = true;
 	N64System::log.info("ao-diag direct present ready {}x{} probe:{}",
 		w, h, sys->diagVkDirectProbe);
-	diagBreadcrumb(sys, std::format("direct present ready {}x{}", w, h).c_str());
 	return true;
 }
 
@@ -3540,6 +3128,14 @@ void N64System::ensureCoreLoaded()
 		ok &= resolveSym(core.handle, core.unload_game, "retro_unload_game");
 		ok &= resolveSym(core.handle, core.get_memory_data, "retro_get_memory_data");
 		ok &= resolveSym(core.handle, core.get_memory_size, "retro_get_memory_size");
+		core.vi_skip_set_mode = reinterpret_cast<decltype(core.vi_skip_set_mode)>(
+			dlsym(core.handle, "retro_bitn64_vi_skip_set_mode"));
+		core.vi_skip_set_next_skip = reinterpret_cast<decltype(core.vi_skip_set_next_skip)>(
+			dlsym(core.handle, "retro_bitn64_vi_skip_set_next_skip"));
+		core.render_skip_set_enabled = reinterpret_cast<decltype(core.render_skip_set_enabled)>(
+			dlsym(core.handle, "retro_bitn64_render_skip_set_enabled"));
+		core.render_skip_set_next_skip = reinterpret_cast<decltype(core.render_skip_set_next_skip)>(
+			dlsym(core.handle, "retro_bitn64_render_skip_set_next_skip"));
 		if(!ok)
 			throw std::runtime_error("Emulator core is missing required symbols");
 		log.info("core api version:{}", core.api_version());
@@ -3605,6 +3201,10 @@ void N64System::loadContent(IO &io, EmuSystemCreateParams, OnLoadProgressDelegat
 	diagStateLoadOk = diagStateLoadFail = 0;
 	coreSampleRate = 0;
 	diagSessionContent = std::string{contentFileName()};
+	// Apply the persisted/default Async Pacing choice for
+	// this load (the Video option also flips it live).
+	applyAsyncPacingMode(asyncPacingMode);
+	diagLastDrawnSec = 0; // perf5 diag draw cap
 	// af-diag: applied renderer for this load (menu setting,
 	// possibly downgraded to Angrylion by probe/fallback below)
 	appliedRendererMode = rendererMode == 1 ? 1 : 0;
@@ -3669,25 +3269,6 @@ void N64System::loadContent(IO &io, EmuSystemCreateParams, OnLoadProgressDelegat
 	diagVkWorkExcluded = 0;
 	diagVkAudioFlushMsTotal = 0;
 	diagVkAudioFlushMsMax = 0;
-	diagAzInCoreRun = false;
-	diagAzFrames = 0;
-	diagAzCallbackFrames = 0;
-	diagAzCbMsTotal = {};
-	diagAzCbCount = {};
-	diagAzCbMsMax = {};
-	diagAzFirstGapMsTotal = 0;
-	diagAzInternalGapMsTotal = 0;
-	diagAzTailGapMsTotal = 0;
-	diagAzLongestGapMsTotal = 0;
-	diagAzLongestGapMsMax = 0;
-	diagAzGapCountTotal = 0;
-	diagAzSlowFrames = 0;
-	diagAzSlowCoreMsTotal = 0;
-	diagAzSlowCbMsTotal = {};
-	diagAzSlowFirstGapMsTotal = 0;
-	diagAzSlowInternalGapMsTotal = 0;
-	diagAzSlowTailGapMsTotal = 0;
-	diagAzSlowLongestGapMsTotal = 0;
 	diagVkLastHarvestedSeq = 0;
 	diagVkSeqGapFrames = 0;
 	diagSessionVkPacingMode = vkPacingMode;
@@ -3755,24 +3336,16 @@ void N64System::loadContent(IO &io, EmuSystemCreateParams, OnLoadProgressDelegat
 	diagGlErrInfo.clear();
 	std::snprintf(diagHwStats, sizeof(diagHwStats),
 		"(no HW frame sampled yet this session)");
-	{
-		char buff[192];
-		std::snprintf(buff, sizeof(buff),
-			"diag ai session start content:%s renderer:%s rsp:%s viOverlay:%s threads:%s extraMemDisabled:%s glRestore:%s depthMode:%d presentMode:%d",
-			diagSessionContent.c_str(),
-			rendererPluginValue(appliedRendererMode),
-			rspPluginValue(rspMode), viOverlayValue(viOverlayMode),
-			threadValue(threadMode), extraMemValue(disableExtraMem),
-			diagGlStateRestore ? "on" : "off", diagDepthMode, diagPresentMode);
-		diagBreadcrumb(this, buff);
-	}
 	stage("2/7: core init");
-	// ac-diag: environ breadcrumbs on from core init through
-	// load_game return (see diagEnvironBreadcrumb)
-	diagInCoreLoad = true;
 	diagHwRenderRefused = false;
 	diagHwRenderType = -1;
 	ensureCoreLoaded();
+	// perf5: apply diag toggles after dlopen; before
+	// ensureCoreLoaded the export pointers are null on
+	// first load and the apply was a no-op (perf3/4 bug).
+	applyFastMode(); // perf20: VI filters off only when Fast Mode on
+	if(core.render_skip_set_enabled)
+		core.render_skip_set_enabled(diagRenderSkip ? 1 : 0); // perf4 diag, live-flippable
 	hwRenderRequested = false;
 	hwContextReady = false;
 	hwFailed = false;
@@ -3823,7 +3396,6 @@ void N64System::loadContent(IO &io, EmuSystemCreateParams, OnLoadProgressDelegat
 				// themselves to the core, which then fails
 				// load_game with a misleading error.
 				log.error("short ROM read:{} of {} bytes", total, rom.size());
-				diagInCoreLoad = false;
 				throw std::runtime_error("Failed to read ROM file");
 			}
 		}
@@ -3845,7 +3417,6 @@ void N64System::loadContent(IO &io, EmuSystemCreateParams, OnLoadProgressDelegat
 	}
 	if(rom.size() < 0x1000)
 	{
-		diagInCoreLoad = false;
 		throw std::runtime_error("Failed to read ROM file");
 	}
 	// N64 header magic in the three byte orders; anything else
@@ -3856,7 +3427,6 @@ void N64System::loadContent(IO &io, EmuSystemCreateParams, OnLoadProgressDelegat
 	if(magic != 0x80371240 && magic != 0x37804012 && magic != 0x40123780)
 	{
 		log.error("bad ROM header magic:{:08X} file:{}", magic, contentFileName());
-		diagInCoreLoad = false;
 		throw std::runtime_error("Not a Nintendo 64 ROM file");
 	}
 	// bt/bv: CPU core selection (see cpuMode in system.ccm).
@@ -3886,18 +3456,6 @@ void N64System::loadContent(IO &io, EmuSystemCreateParams, OnLoadProgressDelegat
 	stage(appliedRendererMode == 1
 		? "4/7: load_game (paraLLEl-RDP, Vulkan)"
 		: "4/7: load_game (Angrylion)");
-	{
-		// ac-diag: bracket plugin initialization inside
-		// load_game; ab crashed between ROM_GET_HEADER and
-		// M64CMD_EXECUTE with no frontend stage recorded.
-		char buff[192];
-		std::snprintf(buff, sizeof(buff),
-			"load_game entering rdp:%s rsp:%s cpu:%s homebrew:%d viOverlay:%s threads:%s extraMemDisabled:%s",
-			rendererPluginValue(appliedRendererMode),
-			rspPluginValue(appliedRspMode), cpuCoreValue(appliedCpuMode), int(sessionHomebrew), viOverlayValue(viOverlayMode),
-			threadValue(threadMode), extraMemValue(disableExtraMem));
-		diagBreadcrumb(this, buff);
-	}
 	bool loaded = core.load_game(&info);
 	// af-diag: a paraLLEl load also counts as failed when the
 	// core never asked for Vulkan HW rendering (core built
@@ -3915,8 +3473,6 @@ void N64System::loadContent(IO &io, EmuSystemCreateParams, OnLoadProgressDelegat
 				? "core did not request Vulkan HW render (core without paraLLEl-RDP?)"
 				: diagVkStatus;
 		log.warn("paraLLEl load failed ({}), retrying with Angrylion", reason);
-		diagBreadcrumb(this,
-			("paraLLEl failed, Angrylion retry: " + reason).c_str());
 		if(loaded)
 			core.unload_game();
 		core.deinit();
@@ -3938,8 +3494,6 @@ void N64System::loadContent(IO &io, EmuSystemCreateParams, OnLoadProgressDelegat
 	if(!loaded)
 	{
 		// leave the core deinitialized so a retry starts clean
-		diagBreadcrumb(this, "load_game returned false");
-		diagInCoreLoad = false;
 		core.deinit();
 		coreInited = false;
 		destroyVulkanContextForDiag();
@@ -3947,8 +3501,6 @@ void N64System::loadContent(IO &io, EmuSystemCreateParams, OnLoadProgressDelegat
 		sessionAngrylion = false;
 		throw std::runtime_error("Failed to load ROM");
 	}
-	diagBreadcrumb(this, "load_game returned true");
-	diagInCoreLoad = false;
 	stage("5/7: load_game returned");
 	gameLoaded = true;
 	saveLoaded = false;
@@ -4114,7 +3666,7 @@ bool N64System::createVulkanContextForDiag()
 		result != VK_SUCCESS || !vk.instance)
 	{
 		vkSetStatus(this, std::format("vkCreateInstance failed VkResult:{}",
-			int(result)), true);
+			int(result)));
 		return false;
 	}
 	bool ok = true;
@@ -4131,7 +3683,7 @@ bool N64System::createVulkanContextForDiag()
 	ok &= vkResolveInstanceFn(vk, vk.getDeviceProcAddr, "vkGetDeviceProcAddr");
 	if(!ok)
 	{
-		vkSetStatus(this, "missing Vulkan instance functions", true);
+		vkSetStatus(this, "missing Vulkan instance functions");
 		return false;
 	}
 
@@ -4165,7 +3717,7 @@ bool N64System::createVulkanContextForDiag()
 	}
 	if(!vk.gpu)
 	{
-		vkSetStatus(this, "no physical device with graphics+compute queue", true);
+		vkSetStatus(this, "no physical device with graphics+compute queue");
 		return false;
 	}
 	{
@@ -4231,7 +3783,6 @@ bool N64System::createVulkanContextForDiag()
 		// selected; no extra core features either way.
 		RetroVulkanContext context{};
 		VkPhysicalDeviceFeatures requiredFeatures{};
-		diagBreadcrumb(this, "Vulkan: core create_device entering");
 		bool created = vk.negotiation.create_device(&context, vk.instance,
 			vk.gpu, VK_NULL_HANDLE, vk.getInstanceProcAddr,
 			directExts.size() ? directExts.data() : nullptr,
@@ -4251,9 +3802,6 @@ bool N64System::createVulkanContextForDiag()
 				vk.gpu, VK_NULL_HANDLE, vk.getInstanceProcAddr,
 				nullptr, 0, nullptr, 0, &requiredFeatures);
 		}
-		diagBreadcrumb(this, created
-			? "Vulkan: core create_device returned true"
-			: "Vulkan: core create_device returned false");
 		if(!created || !context.device || !context.queue)
 		{
 			// Do not fall back to a frontend-created device
@@ -4265,7 +3813,7 @@ bool N64System::createVulkanContextForDiag()
 				"core create_device failed on {} (api {}.{}.{})",
 				vk.deviceName, VK_VERSION_MAJOR(vk.deviceApiVersion),
 				VK_VERSION_MINOR(vk.deviceApiVersion),
-				VK_VERSION_PATCH(vk.deviceApiVersion)), true);
+				VK_VERSION_PATCH(vk.deviceApiVersion)));
 			return false;
 		}
 		if(context.gpu)
@@ -4300,7 +3848,7 @@ bool N64System::createVulkanContextForDiag()
 			result != VK_SUCCESS || !vk.device)
 		{
 			vkSetStatus(this, std::format(
-				"frontend vkCreateDevice failed VkResult:{}", int(result)), true);
+				"frontend vkCreateDevice failed VkResult:{}", int(result)));
 			return false;
 		}
 		vk.deviceCreatedByCore = false;
@@ -4336,7 +3884,7 @@ bool N64System::createVulkanContextForDiag()
 	ok &= vkResolveDeviceFn(vk, vk.getFenceStatus, "vkGetFenceStatus");
 	if(!ok)
 	{
-		vkSetStatus(this, "missing Vulkan device functions", true);
+		vkSetStatus(this, "missing Vulkan device functions");
 		return false;
 	}
 	// ao-diag: direct-present device functions (optional;
@@ -4368,7 +3916,7 @@ bool N64System::createVulkanContextForDiag()
 		poolInfo.queueFamilyIndex = vk.queueFamily;
 		if(vk.createCommandPool(vk.device, &poolInfo, nullptr, &slot.cmdPool) != VK_SUCCESS)
 		{
-			vkSetStatus(this, "vkCreateCommandPool failed", true);
+			vkSetStatus(this, "vkCreateCommandPool failed");
 			return false;
 		}
 		VkCommandBufferAllocateInfo allocInfo{};
@@ -4378,7 +3926,7 @@ bool N64System::createVulkanContextForDiag()
 		allocInfo.commandBufferCount = 1;
 		if(vk.allocateCommandBuffers(vk.device, &allocInfo, &slot.cmdBuffer) != VK_SUCCESS)
 		{
-			vkSetStatus(this, "vkAllocateCommandBuffers failed", true);
+			vkSetStatus(this, "vkAllocateCommandBuffers failed");
 			return false;
 		}
 		VkFenceCreateInfo fenceInfo{};
@@ -4386,7 +3934,7 @@ bool N64System::createVulkanContextForDiag()
 		fenceInfo.flags = VK_FENCE_CREATE_SIGNALED_BIT;
 		if(vk.createFence(vk.device, &fenceInfo, nullptr, &slot.fence) != VK_SUCCESS)
 		{
-			vkSetStatus(this, "vkCreateFence failed", true);
+			vkSetStatus(this, "vkCreateFence failed");
 			return false;
 		}
 		slot.inFlight = false;
@@ -4422,7 +3970,7 @@ bool N64System::createVulkanContextForDiag()
 		VK_VERSION_MINOR(vk.deviceApiVersion),
 		VK_VERSION_PATCH(vk.deviceApiVersion), vk.driverVersion,
 		vk.queueFamily, vk.deviceCreatedByCore ? "core create_device" : "frontend",
-		vk.hasNegotiation ? vk.negotiation.interface_version : 0), true);
+		vk.hasNegotiation ? vk.negotiation.interface_version : 0));
 	return true;
 }
 
@@ -4558,7 +4106,7 @@ int N64System::captureVulkanFrame(EmuVideo &video_, bool submitCurrent)
 				diagVkReadbackFail++;
 				vkSetStatus(this, std::format(
 					"readback fence wait failed/timeout VkResult:{}",
-					int(waitResult)), true);
+					int(waitResult)));
 				hwFailed = true;
 				slot.inFlight = false;
 				vk.ringHead = (vk.ringHead + 1) % VkFrontend::vkRingSlots;
@@ -4689,10 +4237,6 @@ int N64System::captureVulkanFrame(EmuVideo &video_, bool submitCurrent)
 				diagVkSetImageCount, diagVkReadbackOk, diagVkReadbackFail,
 				vk.syncIndex, vk.ringInFlight, diagVkPresentDelay,
 				diagVkFenceWaits, diagVkFencePollHits, diagSpeedPct);
-			if(diagFrameCount == 10 || diagFrameCount == 30
-				|| diagFrameCount == 60 || diagFrameCount == 180
-				|| diagFrameCount == 300 || diagFrameCount == 600)
-				diagBreadcrumb(this, diagHwStats);
 		}
 		// ag-diag: no near-black hold on the paraLLEl path.
 		// The hold net exists for GLideN64 blank-VI blacks
@@ -4714,7 +4258,8 @@ int N64System::captureVulkanFrame(EmuVideo &video_, bool submitCurrent)
 	// aj-diag: pacing target. Stable (default) presents the
 	// frame submitted one core.run ago; smooth keeps ai's
 	// 2-frame target for A/B comparison on device.
-	const uint32_t targetDelay = vkPacingMode == 1 ? 2 : 1;
+	// perf5 diag: Diag: Target Delay overrides (0/1).
+	const uint32_t targetDelay = uint32_t(diagTargetDelay);
 	// Drop the oldest slot without presenting if its copy
 	// already landed. Used only to resync an over-deep
 	// backlog; dropping a ready frame costs one skipped
@@ -4738,7 +4283,11 @@ int N64System::captureVulkanFrame(EmuVideo &video_, bool submitCurrent)
 	// Resync before deciding this frame's present: while the
 	// backlog is deeper than the target plus the frame about
 	// to be submitted, shed ready stale frames.
-	while(vk.ringInFlight > targetDelay + 1 && dropOldestIfReady())
+	// perf10 diag: Diag: Stale Drop sheds every ready stale
+	// frame beyond the newest one, so only the latest ready
+	// picture is presented (stacking/latency experiment).
+	const uint32_t staleThreshold = diagStaleDrop ? 1 : targetDelay + 1;
+	while(vk.ringInFlight > staleThreshold && dropOldestIfReady())
 		;
 
 	if(!submitCurrent)
@@ -4792,8 +4341,20 @@ int N64System::captureVulkanFrame(EmuVideo &video_, bool submitCurrent)
 	// first overlaps the copy with the convert/present/audio
 	// work that follows. Only a full ring harvests up front.
 	bool harvested{};
-	if(vk.ringInFlight >= VkFrontend::vkRingSlots)
-		harvested = harvestOldest(true) || harvested;
+	// perf10 diag: Diag: Ring Depth caps in-flight readback
+	// copies (default 4 = physical ring size, current
+	// behaviour). A shallower cap harvests (blocking) the
+	// oldest copy ahead of submit, so work cannot stack as
+	// deep in the async ring; the cost is a fence wait
+	// surfacing earlier instead of accumulating as latency.
+	const uint32_t ringDepthCap = diagRingDepth == 1 || diagRingDepth == 2
+		? uint32_t(diagRingDepth) : VkFrontend::vkRingSlots;
+	while(vk.ringInFlight >= ringDepthCap)
+	{
+		if(!harvestOldest(true))
+			break;
+		harvested = true;
+	}
 	Slot &slot = vk.ring[vk.ringTail];
 	if(slot.inFlight) // harvest failed above; do not overwrite
 	{
@@ -5025,44 +4586,26 @@ void N64System::runCoreVulkan(EmuVideo &video_)
 	auto *vkPtr = vkOf(this);
 	if(!hwContextReady && !hwFailed)
 	{
-		diagBreadcrumb(this, "paraLLEl context_reset entering");
 		if(!vkReady)
 			createVulkanContextForDiag();
 		if(vkReady && hwRender.context_reset)
 		{
 			hwRender.context_reset();
 			hwContextReady = true;
-			diagBreadcrumb(this, "paraLLEl context_reset returned");
 		}
 		else
 		{
 			hwFailed = true;
-			vkSetStatus(this, "context_reset skipped: " + diagVkStatus, true);
+			vkSetStatus(this, "context_reset skipped: " + diagVkStatus);
 		}
 	}
 	hwFrameValid = false;
-	// ak-diag: breadcrumb writes two files per call; every
-	// 10 frames forever (aj) is a periodic hitch on the emu
-	// thread. Milestones only after startup.
-	bool bracket = diagFrameCount <= 10 || diagFrameCount == 30
-		|| diagFrameCount == 60 || diagFrameCount == 120
-		|| diagFrameCount == 180 || diagFrameCount == 300
-		|| diagFrameCount == 600;
 	if(!hwFailed)
 	{
-		if(bracket)
-		{
-			char buff[96];
-			std::snprintf(buff, sizeof(buff),
-				"core.run frame %d entering (paraLLEl)", diagFrameCount);
-			diagBreadcrumb(this, buff);
-		}
 		auto coreStart = std::chrono::steady_clock::now();
-		diagAzBegin(this);
 		core.run();
 		double coreMs = std::chrono::duration<double, std::milli>(
 			std::chrono::steady_clock::now() - coreStart).count();
-		diagAzEnd(this, coreMs);
 		diagVkCoreRunMsTotal += coreMs;
 		diagVkCoreRunMsSqTotal += coreMs * coreMs;
 		diagVkCoreRunMsMax = std::max(diagVkCoreRunMsMax, coreMs);
@@ -5075,13 +4618,6 @@ void N64System::runCoreVulkan(EmuVideo &video_)
 		}
 		else
 			diagVkCoreRunExcluded++; // menu/pause/state-save stop
-		if(bracket)
-		{
-			char buff[96];
-			std::snprintf(buff, sizeof(buff),
-				"core.run frame %d returned (paraLLEl)", diagFrameCount);
-			diagBreadcrumb(this, buff);
-		}
 	}
 	int captured{};
 	auto captureStart = std::chrono::steady_clock::now();
@@ -5132,7 +4668,6 @@ void N64System::runCoreVulkan(EmuVideo &video_)
 void N64System::setupHwContextInGL()
 {
 	// GL thread only
-	diagBreadcrumb(this, "setupHw entering (GL thread)");
 	auto version = (const char*)glGetString(GL_VERSION);
 	log.info("GL version:{}", version ? version : "(null)");
 	{
@@ -5211,9 +4746,7 @@ void N64System::setupHwContextInGL()
 	glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 	log.info("calling context_reset, FBO:{} tex:{} {}x{}",
 		hwFbo, hwTexture.texName(), hwSize.x, hwSize.y);
-	diagBreadcrumb(this, "setupHw FBO complete, context_reset entering");
 	hwRender.context_reset();
-	diagBreadcrumb(this, "context_reset returned");
 	hwContextReady = true;
 }
 
@@ -5398,19 +4931,6 @@ void N64System::runCoreOnGLThread(EmuVideo &video_)
 			enterCoreGlState(justSetupContext, diagGlStateRestore,
 					diagIsolationMode, hwFbo, hwSize.x, hwSize.y);
 			noteGlError("enterCore");
-			// j-diag: bracket core.run itself on the GL
-			// thread for the first frames, so a crash in
-			// context_reset vs first core.run vs later
-			// frames is distinguishable from the breadcrumb
-			bool bracket = diagFrameCount <= 10
-				|| diagFrameCount % 10 == 0;
-			char buff[96];
-			if(bracket)
-			{
-				std::snprintf(buff, sizeof(buff),
-					"core.run frame %d entering (GL)", diagFrameCount);
-				diagBreadcrumb(this, buff);
-			}
 			core.run();
 			noteGlError("core.run");
 			// r-diag: snapshot core-end GL state before any
@@ -5418,12 +4938,6 @@ void N64System::runCoreOnGLThread(EmuVideo &video_)
 			// sets PACK_ALIGNMENT); see snapshotCoreGlState
 			snapshotCoreGlState();
 			noteGlError("snapshot");
-			if(bracket)
-			{
-				std::snprintf(buff, sizeof(buff),
-					"core.run frame %d returned (GL)", diagFrameCount);
-				diagBreadcrumb(this, buff);
-			}
 			if(!hwFrameValid)
 				diagUnpresentedRuns++;
 			// p-diag: only read back/present when the core
@@ -5542,10 +5056,6 @@ void N64System::runCoreOnGLThread(EmuVideo &video_)
 						unsigned(fboStatus), diagDepthMode, diagPresentMode, diagIsolationMode,
 						diagGlErrInfo.size() ? diagGlErrInfo.c_str()
 							: "(none)");
-					if(diagFrameCount == 10 || diagFrameCount == 30
-						|| diagFrameCount == 60 || diagFrameCount == 180
-						|| diagFrameCount == 300 || diagFrameCount == 600)
-						diagBreadcrumb(this, diagHwStats);
 					// m-diag: do NOT toast from here. l-diag
 					// posted "Diag L" from this GL thread at
 					// frames 60/180/300, and runFrame then
@@ -5556,8 +5066,7 @@ void N64System::runCoreOnGLThread(EmuVideo &video_)
 					// thread, which toasts after the milestone
 					// switch, and also paint the verdict into
 					// the presented frame itself (below).
-					// p-diag: stats go to breadcrumb/crash
-					// report only; verdict strip + toast removed
+					// p-diag: verdict strip + toast removed
 					// (picture confirmed on device in o-diag)
 					diagHwNonblackPct = pct;
 					(void)alphaZero;
@@ -5616,6 +5125,24 @@ void N64System::runFrame(EmuSystemTaskContext taskCtx_, EmuVideo *video_, EmuAud
 	auto workStart = std::chrono::steady_clock::now();
 	if(gameLoaded)
 	{
+		// perf5 diag draw cap: over-cap drawn frames run
+		// as skip frames (video_ = nullptr), so the skip
+		// signal below drops their VI/render GPU work.
+		// Core execution count, pacing and audio tempo
+		// are unchanged.
+		if(vkActive && video_ && diagDrawCap > 0)
+		{
+			double nowSec = std::chrono::duration_cast<FloatSeconds>(
+				workStart.time_since_epoch()).count();
+			if(diagLastDrawnSec > 0
+				&& nowSec - diagLastDrawnSec < 1.0 / diagDrawCap)
+			{
+				video_ = nullptr;
+				video = nullptr;
+			}
+			else
+				diagLastDrawnSec = nowSec;
+		}
 		// ak-diag: drawn-to-drawn frame interval on the
 		// paraLLEl path. aj measured every runFrame start,
 		// including catch-up skip frames inside the same vsync
@@ -5677,25 +5204,20 @@ void N64System::runFrame(EmuSystemTaskContext taskCtx_, EmuVideo *video_, EmuAud
 		diagFrameCount++;
 		if(diagFrameCount == 1)
 			log.info("diag F1: first frame, hwRender:{}", hwRenderRequested);
-		if(diagFrameCount == 1)
-			diagBreadcrumb(this, vkActive
-				? "frame 1 entering paraLLEl core.run"
-				: hwRenderRequested
-					? "frame 1 entering GLideN64 core.run"
-					: "frame 1 entering Angrylion core.run");
+		// perf3 diag: tell the core whether this frame
+		// will be presented (skip frames run with
+		// video_ == nullptr) before retro_run.
+		if(core.vi_skip_set_next_skip)
+			core.vi_skip_set_next_skip(vkActive && !video_ ? 1 : 0);
+		if(core.render_skip_set_next_skip)
+			core.render_skip_set_next_skip(vkActive && !video_ ? 1 : 0); // perf4 diag
 		if(vkActive && video_)
 			runCoreVulkan(*video_);
 		else if(hwRenderRequested && video_)
 			runCoreOnGLThread(*video_);
 		else
 		{
-			// az-diag: same breakdown on the Angrylion /
-			// skip-frame path for comparison
-			auto azStart = std::chrono::steady_clock::now();
-			diagAzBegin(this);
 			core.run();
-			diagAzEnd(this, std::chrono::duration<double, std::milli>(
-				std::chrono::steady_clock::now() - azStart).count());
 		}
 		coreStarted = true;
 		if(pendingAutostate.size())
@@ -5714,45 +5236,6 @@ void N64System::runFrame(EmuSystemTaskContext taskCtx_, EmuVideo *video_, EmuAud
 				ok ? "restored" : "restore failed", pending.size(),
 				core.serialize_size());
 			audioBuff.clear();
-		}
-		// i-diag: fine-grained milestones so the last blue toast
-		// before a crash brackets the frame range; breadcrumb
-		// file is updated every 10 frames for the next load.
-		switch(diagFrameCount)
-		{
-			case 1:
-				diagBreadcrumb(this, "frame 1 returned OK");
-				break;
-			case 10:
-				diagBreadcrumb(this, "frame 10 returned OK");
-				break;
-			case 30:
-				diagBreadcrumb(this, "frame 30 returned OK");
-				break;
-			case 60:
-				diagBreadcrumb(this, "frame 60 returned OK");
-				break;
-			case 120:
-				diagBreadcrumb(this, "frame 120 returned OK");
-				break;
-			case 180:
-				diagBreadcrumb(this, "frame 180 returned OK");
-				break;
-			case 300:
-				diagBreadcrumb(this, "frame 300 returned OK");
-				break;
-			case 600:
-				diagBreadcrumb(this, "frame 600 returned OK");
-				break;
-			default:
-				if(diagFrameCount % 60 == 0 && diagFrameCount < 600) // ak-diag: breadcrumb file IO throttle
-				{
-					char buff[64];
-					std::snprintf(buff, sizeof(buff),
-						"frame %d returned OK", diagFrameCount);
-					diagBreadcrumb(this, buff);
-				}
-				break;
 		}
 		if(hwFailed && !hwFailNotified)
 		{
@@ -6184,8 +5667,6 @@ bool N64System::coreStateOp(bool isLoad, std::span<uint8_t> buff)
 		return false;
 	}
 	bool ok{};
-	diagBreadcrumb(this, isLoad ? "state load (unserialize) entering"
-		: "state save (serialize) entering");
 	// af-diag: paraLLEl serialize runs on the emu thread like
 	// Angrylion (no GL context involved)
 	if(hwRenderRequested && !vkActive)
@@ -6225,14 +5706,11 @@ bool N64System::coreStateOp(bool isLoad, std::span<uint8_t> buff)
 			: core.serialize(buff.data(), buff.size());
 	}
 	audioBuff.clear(); // frame run above was not presented
-	diagBreadcrumb(this, isLoad ? "state load returned"
-		: "state save returned");
 	return ok;
 }
 
 void N64System::closeSystem()
 {
-	diagBreadcrumb(this, "closeSystem entering");
 	if(gameLoaded)
 	{
 		if(vkActive)
@@ -6246,14 +5724,11 @@ void N64System::closeSystem()
 			// unload -> deinit -> frontend Vulkan teardown
 			// (destroy_device, device, instance), all on the
 			// emu thread; no GL involvement.
-			diagBreadcrumb(this, "paraLLEl close: context_destroy entering");
 			if(hwRender.context_destroy)
 				hwRender.context_destroy();
-			diagBreadcrumb(this, "paraLLEl close: unload/deinit entering");
 			core.unload_game();
 			core.deinit();
 			destroyVulkanContextForDiag();
-			diagBreadcrumb(this, "paraLLEl close: Vulkan teardown done");
 		}
 		else
 		{
@@ -6283,7 +5758,6 @@ void N64System::closeSystem()
 	saveLoaded = false;
 	saveSnapshot.clear();
 	clearInputBuffers();
-	diagBreadcrumb(this, "clean close");
 }
 
 FS::FileString N64System::stateFilename(int slot, std::string_view name) const
@@ -6429,6 +5903,11 @@ void N64System::configAudioRate(FrameRate, int)
 
 void N64System::onOptionsLoaded()
 {
+	// perf23: config key order is not a contract, so
+	// resolve the unset Fast Mode default only after
+	// Resolution, SSAA and the explicit setting have
+	// all been read.
+	refreshFastModeDefault();
 	// an-diag: one-time touch layout migration. Runs after the
 	// config file is read and before the window/vController
 	// configure step, so resetting the groups here leaves them
@@ -7101,6 +6580,97 @@ bool N64System::readConfig(ConfigType type, MapIO &io, unsigned key)
 				cpuMode = v >= 0 && v <= 2 ? v : 0;
 				return ok;
 			}
+			case CFGKEY_ASYNC_PACING:
+			{
+				// Retired diagnostic bool discarded; the
+				// mode (key 321) defaults to Hybrid
+				// regardless of a value saved here.
+				bool discard{};
+				return readOptionValue(io, discard);
+			}
+			case CFGKEY_ASYNC_PACING_MODE:
+			{
+				int v{};
+				bool ok = readOptionValue(io, v);
+				// 0 = Off, 1 = Hybrid (default), 2 = Full.
+				asyncPacingMode = v >= 0 && v <= 2 ? v : 1;
+				return ok;
+			}
+			case CFGKEY_DIAG_VI_SKIP:
+			{
+				// perf15: folded into Fast Mode (key 329);
+				// saved value discarded.
+				int v{};
+				bool ok = readOptionValue(io, v);
+				diagViSkipMode = 0;
+				return ok;
+			}
+			case CFGKEY_DIAG_VI_FILTERS_OFF:
+			{
+				bool v{};
+				bool ok = readOptionValue(io, v);
+				diagViFiltersOffUpscale = false; // perf15: discarded
+				return ok;
+			}
+			case CFGKEY_FAST_MODE:
+			{
+				// Legacy perf15-22 encoding: only an
+				// explicit On was ever written, so a
+				// present true migrates to explicit On.
+				// Absence (including an old explicit
+				// Off, which was indistinguishable)
+				// stays unset for the perf23 default.
+				bool v{};
+				bool ok = readOptionValue(io, v);
+				if(ok && v && fastModeSetting < 0)
+					fastModeSetting = 1;
+				refreshFastModeDefault();
+				return ok;
+			}
+			case CFGKEY_FAST_MODE_SETTING:
+			{
+				int v{};
+				bool ok = readOptionValue(io, v);
+				if(ok && (v == 0 || v == 1))
+					fastModeSetting = v;
+				refreshFastModeDefault();
+				return ok;
+			}
+			case CFGKEY_DIAG_RENDER_SKIP:
+			{
+				bool v{};
+				bool ok = readOptionValue(io, v);
+				diagRenderSkip = false; // perf21: toggle removed, saved value discarded
+				return ok;
+			}
+			case CFGKEY_DIAG_DRAW_CAP:
+			{
+				int v{};
+				bool ok = readOptionValue(io, v);
+				diagDrawCap = 0; // perf21: toggle removed, saved value discarded
+				return ok;
+			}
+			case CFGKEY_DIAG_TARGET_DELAY:
+			{
+				int v{};
+				bool ok = readOptionValue(io, v);
+				diagTargetDelay = 1; // perf14: discarded
+				return ok;
+			}
+			case CFGKEY_DIAG_RING_DEPTH:
+			{
+				int v{};
+				bool ok = readOptionValue(io, v);
+				diagRingDepth = 4; // perf14: discarded
+				return ok;
+			}
+			case CFGKEY_DIAG_STALE_DROP:
+			{
+				bool v{};
+				bool ok = readOptionValue(io, v);
+				diagStaleDrop = false; // perf14: discarded
+				return ok;
+			}
 			case CFGKEY_VK_PACING:
 			{
 				// aw-diag: diagnostic switch folded away;
@@ -7238,11 +6808,14 @@ void N64System::writeConfig(ConfigType type, FileIO &io)
 		writeOptionValueIfNotDefault(io, CFGKEY_RSP_MODE, rspMode, 0); // ad-diag: Parallel default
 		writeOptionValueIfNotDefault(io, CFGKEY_DISABLE_EXTRA_MEM, disableExtraMem, false);
 		writeOptionValueIfNotDefault(io, CFGKEY_CPU_MODE, cpuMode, 0); // bt: Auto default
+		writeOptionValueIfNotDefault(io, CFGKEY_ASYNC_PACING_MODE, asyncPacingMode, 1); // Async Pacing: Hybrid default, Off/Full persisted
 		writeOptionValueIfNotDefault(io, CFGKEY_VK_UPSCALE, isProPackage() ? vkUpscaleMode : 0, 0); // aw-diag: Resolution, 1x native default; 2x/4x Pro-only, never persisted by the free package
 		// folded diagnostic switches (VI Overlay/Threads/Pacing/RDP Sync/Present) are not persisted
 		writeOptionValue(io, CFGKEY_TOUCH_LAYOUT, touchLayoutVersion); // an-diag: always persist migration marker
 		writeOptionValueIfNotDefault(io, CFGKEY_VK_SSAA, isProPackage() ? vkSsaaMode : 0, 0); // av-diag: SSAA off default; Pro-only, never persisted by the free package
 		writeOptionValueIfNotDefault(io, CFGKEY_VK_VI_FILTER_MASK, vkViFilterMask, 31); // bc-diag: VI filters all on default
+		if(fastModeSetting >= 0)
+			writeOptionValue(io, CFGKEY_FAST_MODE_SETTING, fastModeSetting); // perf23: persist explicit Off/On; unset stays absent
 		// depth mode intentionally not persisted (see readConfig)
 		// present mode intentionally not persisted (see readConfig)
 		// glide preset intentionally not persisted (see readConfig)

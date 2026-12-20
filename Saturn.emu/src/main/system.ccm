@@ -91,7 +91,8 @@ enum SaturnConfigKey
 	CFGKEY_DEFAULT_NTSC_VIDEO_LINES = 287, CFGKEY_DEFAULT_PAL_VIDEO_LINES = 288,
 	CFGKEY_DEFAULT_SHOW_H_OVERSCAN = 289, CFGKEY_SHOW_H_OVERSCAN = 290,
 	CFGKEY_DEINTERLACE_MODE = 291, CFGKEY_WIDESCREEN_MODE = 292,
-	CFGKEY_NO_MD5_FILENAMES = 293
+	CFGKEY_NO_MD5_FILENAMES = 293, CFGKEY_COMPATIBILITY_MODE = 294,
+	CFGKEY_ASYNC_PACING_MODE = 295
 };
 
 export struct VideoLineRange
@@ -137,12 +138,60 @@ public:
 	int8_t region{};
 	int8_t biosLanguage{MDFN_IEN_SS::SMPC_RTC_LANG_ENGLISH};
 	InputConfig inputConfig{};
-	DeinterlaceMode deinterlaceMode{DeinterlaceMode::Bob};
+	DeinterlaceMode deinterlaceMode{DeinterlaceMode::Weave}; // diag39: Weave is the default (user decision 2026-12-19)
+	bool compatibilityMode{}; // diag39: per-game session option, default OFF = fast mode (dynarec + user Async Pacing choice + stored deinterlace); ON = interpreter + pacing forced Off + forced Bob (stored choices untouched)
+	int asyncPacingMode{2}; // diag39/41/78: global MAIN config (not per-game), 0 = Off, 1 = Hybrid, 2 = Full (default since diag78, user decision 2026-12-20; fast mode honours the user choice, Compatibility Mode forces effective Off)
 	bool defaultShowHOverscan{};
 	bool showHOverscan{};
 	bool correctLineAspect{};
 	bool autoRTCTime{true};
 	bool noMD5InFilenames{};
+	// PERFDIAG diag3 (diagnostic-only, session-only, remove after measurement)
+	// PERFDIAG diag38: Fast Mode bundle removed; defaults below are the frozen form
+	bool diagAsyncPacing{true}; // PERFDIAG diag28: fast-mode default (Full budget pacing)
+	bool diagHybridPacing{}; // PERFDIAG diag37: N64-style Hybrid (present-wait drop only, catch-up kept); default off, Full stays the Saturn default for A/B
+	bool diagVsyncPresent{}; // PERFDIAG diag4
+	bool diagDynamicRate{}; // PERFDIAG diag5
+	bool diagScspThread{}; // PERFDIAG diag7
+	bool diagSH2Parallel{}; // PERFDIAG diag8
+	bool diagSH2Dynarec{true}; // PERFDIAG diag9; diag27: test builds start with dynarec ON (menu shows the effective state)
+	bool diagDynarecMasterInterp{}; // PERFDIAG diag17
+	bool diagDynarecSlaveInterp{}; // PERFDIAG diag17
+	bool diagDynarecTinySlice{}; // PERFDIAG diag17
+	bool diagDynarecMasterSlice48{}; // PERFDIAG diag19
+	bool diagDynarecMasterSlice96{}; // PERFDIAG diag18
+	bool diagDynarecSlice512{true}; // PERFDIAG diag20; diag22: fast-mode default candidate, starts ON (menu shows the effective state)
+	bool diagDynarecSlice1024{}; // PERFDIAG diag20
+	bool diagDynarecSlice2048{}; // PERFDIAG diag21
+	bool diagDynarecSlaveFirst{}; // PERFDIAG diag21
+	bool diagDynarecMemWait1{}; // diag48: MemWait selector 0/+1/+2/+4
+	bool diagDynarecMemWait2{}; // diag49: +4 default restored (diag48 device verdict: below +4 is wrong)
+	bool diagDynarecMemWait4{true}; // PERFDIAG diag26; diag49: default again
+	int diagMemWaitValue{4}; // diag48: selector state, session-only; diag49: default +4
+	bool diagDynarecMemWait8{false}; // PERFDIAG diag34: +8 did not fix TO, back to +4 default // PERFDIAG diag33: +8 default (TO window probe)
+	bool diagDynarecVdp2Boundary{false}; // PERFDIAG diag28; diag51 ON probe rejected; diag52: default OFF, session-only
+	bool diagDynarecIntYield{false}; // PERFDIAG diag38: rejected hypothesis, default OFF, toggle kept
+	bool diagDynarecIdleSkipOff{}; // PERFDIAG diag30: disable dynarec idle-loop skipping (TO window probe)
+	bool diagDynarecVdp2EventOrder{false}; // PERFDIAG diag38: rejected hypothesis, default OFF, toggle kept
+	bool diagDynarecMasterLead64{}; // PERFDIAG diag35: lead-64 rejected, default OFF // PERFDIAG diag32: cap master slice at 64, slave stays 512 (TO window probe)
+	bool diagDynarecRaceYield{false}; // PERFDIAG diag38: rejected hypothesis, default OFF, toggle kept
+	bool diagStrictRamSync{true}; // PERFDIAG diag36: cap blocks at 32 insns + slave callcap 0 (future-read probe)
+	bool diagMemWait0{}; // diag42 experiment, superseded by diag48 MemWait selector (0 included)
+	bool diagBootInterpreter{}; // diag42 experiment: ON = interpreter for first ~10s after load/reset, then dynarec (boot sound drift probe), session-only
+	int diagBootInterpFramesLeft{}; // diag42: frames remaining in boot-interpreter window
+	bool diagNoConstProp{false}; // diag56: default OFF (diag50 ruled const-pool folding out), session-only
+	bool diagDmaSync{false}; // diag51 ON probe rejected; diag52: default OFF, session-only
+	bool diagSpinYield{false}; // diag58 A: movie-fix candidate, default OFF, session-only
+	bool diagMasterCycleCap{false}; // diag58 B: movie-fix candidate, default OFF, session-only
+	bool diagSemanticsGuard{false}; // PERFDIAG diag37: semantics probe ruled out (diag36: Strict RAM Sync was the cause); toggle kept, default off
+	bool diagVdp2SyncDraw{false}; // PERFDIAG diag37: render-race probe ruled out (diag36); toggle kept, default off
+	int diag72Preset{0}; // diag75: menu preset, default 0 = Default (tc0/mw4) fast-mode default, session-only
+	int diagStrictCap{128}; // diag75: Strict RAM Sync block cap selector, default 128, session-only
+	bool diagTimingCache{false}; // diag76: timing-cache menu toggle, default OFF, session-only
+	bool diag76TcMwManual{false}; // diag76: user set Timing Cache/MemWait by hand; preset re-apply (load/compat toggle) must not overwrite them, only an explicit preset change does
+	bool diagPitchStretch{false}; // diag77/78: pitch-preserving stretch, Async Pacing Full only, default OFF (user judged Off best 2026-12-20: no lag feel, OP cuts acceptable), session-only; wins over Dynamic Rate
+	int diagAudioBuffer{0}; // diag77: 0 Normal (default) / 1 Large x2 / 2 XLarge x4, session-only, applies on resume/reload
+	void applyFastModeDefaults(); // product: frozen fast-mode core defaults
 	Rotation sysContentRotation{Rotation::ANY};
 	WidescreenMode widescreenMode{WidescreenMode::Auto};
 	static constexpr SystemLogger log{"Saturn.emu"};
@@ -198,6 +247,7 @@ public:
 	bool onVideoRenderFormatChange(EmuVideo&, PixelFormat);
 	WSize multiresVideoBaseSize() const;
 	void onSessionOptionsLoaded(EmuApp&);
+	void applyModeSettings(); // diag39: push compatibilityMode + asyncPacingMode to dynarec/pacing effective state
 	bool resetSessionOptions(EmuApp&);
 	VideoSystem videoSystem() const { return MDFN_IEN_SS::VDP2::PAL ? VideoSystem::PAL : VideoSystem::NATIVE_NTSC; }
 	double videoAspectRatioScale() const;

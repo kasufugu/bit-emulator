@@ -25,6 +25,14 @@ using namespace IG;
 
 constexpr SystemLogger log{"EmuAudio"};
 
+// diag77: see EmuAudio.hh. Session-only probe, default 1.
+static std::atomic<int> diagAudioBufferMult{1};
+void setDiagAudioBufferMultiplier(int mult)
+{
+	diagAudioBufferMult.store(mult == 2 || mult == 4 ? mult : 1, std::memory_order_relaxed);
+}
+int diagAudioBufferMultiplier() { return diagAudioBufferMult.load(std::memory_order_relaxed); }
+
 #ifdef CONFIG_EMUFRAMEWORK_AUDIO_STATS
 static AudioStats audioStats{};
 static Timer audioStatsTimer{"audioStatsTimer"};
@@ -98,8 +106,41 @@ static void simpleResample(T * __restrict__ dest, size_t destFrames, const T * _
 	}
 }
 
+// PERFDIAG diag5: linear interpolation for 16-bit samples; nearest-neighbour
+// duplication at stretch ratios around 1.2x is audibly rough
+static void linearResample16(int16_t * __restrict__ dest, size_t destFrames,
+	const int16_t * __restrict__ src, size_t srcFrames, int channels)
+{
+	if(!destFrames || !srcFrames)
+		return;
+	double ratio = double(srcFrames) / double(destFrames);
+	for(auto i: iotaCount(destFrames))
+	{
+		double pos = double(i) * ratio;
+		size_t idx = size_t(pos);
+		if(idx >= srcFrames - 1)
+		{
+			for(int c = 0; c < channels; c++)
+				dest[i * channels + c] = src[(srcFrames - 1) * channels + c];
+			continue;
+		}
+		double frac = pos - double(idx);
+		for(int c = 0; c < channels; c++)
+		{
+			double a = src[idx * channels + c];
+			double b = src[(idx + 1) * channels + c];
+			dest[i * channels + c] = int16_t(a + (b - a) * frac);
+		}
+	}
+}
+
 static void simpleResample(void *dest, size_t destFrames, const void *src, size_t srcFrames, Audio::Format format)
 {
+	if(!format.sample.isFloat())
+	{
+		linearResample16((int16_t*)dest, destFrames, (const int16_t*)src, srcFrames, format.channels);
+		return;
+	}
 	if(format.channels == 1)
 	{
 		if(format.sample.isFloat())
@@ -114,6 +155,39 @@ static void simpleResample(void *dest, size_t destFrames, const void *src, size_
 			simpleResample((uint64_t*)dest, destFrames, (uint64_t*)src, srcFrames);
 		else
 			simpleResample((uint32_t*)dest, destFrames, (uint32_t*)src, srcFrames);
+	}
+}
+
+// Convert between the core sample format (int16 or float, mono or
+// stereo, same assumption as simpleResample above) and interleaved
+// float for the pitch-preserving stretch.
+static void samplesToFloat(float *dest, const void *src, size_t frames, Audio::Format format)
+{
+	size_t count = frames * (size_t)format.channels;
+	if(format.sample.isFloat())
+		copy_n(static_cast<const float*>(src), count, dest);
+	else
+	{
+		auto *s = static_cast<const int16_t*>(src);
+		for(size_t i = 0; i < count; i++)
+			dest[i] = s[i] * (1.f / 32768.f);
+	}
+}
+
+static void samplesFromFloat(void *dest, const float *src, size_t frames, Audio::Format format)
+{
+	size_t count = frames * (size_t)format.channels;
+	if(format.sample.isFloat())
+	{
+		auto *d = static_cast<float*>(dest);
+		for(size_t i = 0; i < count; i++)
+			d[i] = std::clamp(src[i], -1.f, 1.f);
+	}
+	else
+	{
+		auto *d = static_cast<int16_t*>(dest);
+		for(size_t i = 0; i < count; i++)
+			d[i] = (int16_t)std::lround(std::clamp(src[i], -1.f, 1.f) * 32767.f);
 	}
 }
 
@@ -138,7 +212,10 @@ void EmuAudio::open()
 
 void EmuAudio::start(FloatSeconds bufferDuration)
 {
-	FloatSeconds targetBufferFillDuration = soundBuffers * bufferDuration;
+	// diag77: Large/XLarge multiply both the fill target and the
+	// increment, keeping the target/capacity ratio unchanged.
+	int diagMult = diagAudioBufferMultiplier();
+	FloatSeconds targetBufferFillDuration = soundBuffers * bufferDuration * diagMult;
 	if(!audioStream)
 	{
 		log.info("sound is disabled");
@@ -147,7 +224,7 @@ void EmuAudio::start(FloatSeconds bufferDuration)
 	lastUnderrunTime = {};
 	auto inputFormat = format();
 	targetBufferFillBytes = inputFormat.timeToBytes(targetBufferFillDuration);
-	bufferIncrementBytes = inputFormat.timeToBytes(bufferDuration);
+	bufferIncrementBytes = inputFormat.timeToBytes(bufferDuration * diagMult);
 	if(!audioStream.isOpen())
 	{
 		resizeAudioBuffer(targetBufferFillBytes);
@@ -206,6 +283,9 @@ void EmuAudio::start(FloatSeconds bufferDuration)
 	else
 	{
 		startAudioStats(inputFormat);
+		// diag77: apply a changed buffer multiplier on resume too
+		// (target may exceed the old capacity otherwise).
+		resizeAudioBuffer(targetBufferFillBytes);
 		if(shouldStartAudioWrites())
 		{
 			if(Config::DEBUG_BUILD)
@@ -222,6 +302,9 @@ void EmuAudio::start(FloatSeconds bufferDuration)
 
 void EmuAudio::stop()
 {
+	ffStretch.clear();
+	ffStretchLogged = false;
+	diagStretch.clear(); // diag77
 	stopAudioStats();
 	audioWriteState = AudioWriteState::BUFFER;
 	if(audioStream)
@@ -238,6 +321,9 @@ void EmuAudio::close()
 
 void EmuAudio::flush()
 {
+	ffStretch.clear();
+	ffStretchLogged = false;
+	diagStretch.clear(); // diag77
 	if(!audioStream) [[unlikely]]
 		return;
 	stopAudioStats();
@@ -270,14 +356,62 @@ void EmuAudio::writeFrames(const void *samples, size_t framesToWrite)
 		default:
 		break;
 	}
-	const size_t sampleFrames = framesToWrite;
-	if(effectiveSpeedMultiplier != 1.) [[unlikely]]
+	size_t bytes;
+	// diag77: at exactly 1x, Async Pacing Full + Pitch Stretch
+	// expands audio by 1/ratio (ratio < 1) with pitch preserved,
+	// instead of Dynamic Rate's pitch-changing resample.
+	const bool diagPitchStretch = speedMultiplier == 1.
+		&& diagPitchStretchRatio > 0. && diagPitchStretchRatio < 1.;
+	if(speedMultiplier > 1. || diagPitchStretch) [[unlikely]]
 	{
-		framesToWrite = std::ceil((double)framesToWrite / effectiveSpeedMultiplier);
-		framesToWrite = std::max(framesToWrite, 1zu);
+		// Fast-forward: pitch-preserving time-stretch at the
+		// effective speed actually achieved, instead of the
+		// pitch-raising resample below. Output is drained as
+		// grains become available (about one window of latency,
+		// absorbed by the ring buffer), so the amount written
+		// per call varies around framesToWrite / ratio.
+		auto &stretch = diagPitchStretch ? diagStretch : ffStretch;
+		if(!stretch.isActive())
+		{
+			stretch.reset(inputFormat.channels, inputFormat.rate);
+			if(!diagPitchStretch && !ffStretchLogged)
+			{
+				log.info("ff-pitch-stretch prototype active");
+				ffStretchLogged = true;
+			}
+		}
+		static std::vector<float> inF, outF; // emu thread only; thread_local needs __cxa_thread_atexit_impl
+		inF.resize(framesToWrite * (size_t)inputFormat.channels);
+		samplesToFloat(inF.data(), samples, framesToWrite, inputFormat);
+		double ratio = diagPitchStretch ? diagPitchStretchRatio
+			: (effectiveSpeedMultiplier > 0. ? effectiveSpeedMultiplier : speedMultiplier);
+		stretch.process(inF.data(), framesToWrite, ratio);
+		auto availFrames = stretch.availableFrames();
+		bytes = inputFormat.framesToBytes(availFrames);
+		auto span = rBuff.beginWrite(bytes);
+		auto drainFrames = inputFormat.bytesToFrames(span.size());
+		if(drainFrames < availFrames)
+		{
+			log.info("overrun, only {} out of {} bytes free", span.size(), bytes);
+			#ifdef CONFIG_EMUFRAMEWORK_AUDIO_STATS
+			audioStats.overruns++;
+			#endif
+		}
+		outF.resize(drainFrames * (size_t)inputFormat.channels);
+		stretch.read(outF.data(), drainFrames);
+		samplesFromFloat(span.data(), outF.data(), drainFrames, inputFormat);
+		bytes = inputFormat.framesToBytes(drainFrames);
+		rBuff.endWrite(span);
 	}
-	auto bytes = inputFormat.framesToBytes(framesToWrite);
+	else
 	{
+		const size_t sampleFrames = framesToWrite;
+		if(effectiveSpeedMultiplier != 1.) [[unlikely]]
+		{
+			framesToWrite = std::ceil((double)framesToWrite / effectiveSpeedMultiplier);
+			framesToWrite = std::max(framesToWrite, 1zu);
+		}
+		bytes = inputFormat.framesToBytes(framesToWrite);
 		auto span = rBuff.beginWrite(bytes);
 		if(bytes <= span.size())
 		{
@@ -344,6 +478,15 @@ void EmuAudio::setSpeedMultiplier(double speed)
 		return;
 	speedMultiplier = speed;
 	effectiveSpeedMultiplier = speed;
+	if(speed <= 1.)
+	{
+		ffStretch.clear();
+		ffStretchLogged = false;
+	}
+	// diag77: any speed change leaves the 1x Full-pacing probe;
+	// EmuSystemTask re-arms the ratio if still applicable.
+	diagStretch.clear();
+	diagPitchStretchRatio = 0.;
 	log.info("set speed multiplier:{}", speed);
 	updateVolume();
 	updateAddBuffersOnUnderrun();
@@ -409,6 +552,9 @@ bool EmuAudio::isEnabledDuringAltSpeed() const
 void EmuAudio::setEnabledDuringAltSpeed(bool on)
 {
 	flags.enabledDuringAltSpeed = on;
+	ffStretch.clear();
+	ffStretchLogged = false;
+	diagStretch.clear(); // diag77
 	updateAddBuffersOnUnderrun();
 }
 

@@ -16,6 +16,7 @@
 #include <emuframework/BackupFolder.hh>
 #include <emuframework/EmuApp.hh>
 #include <emuframework/FilePicker.hh>
+#include <emuframework/StateThumbnail.hh>
 import imagine;
 import std;
 
@@ -875,6 +876,22 @@ bool probeDirListable(ApplicationContext ctx, const std::string &uri,
 	return listed;
 }
 
+// Content thumbnails live in the app folder
+// (EmuEx/<system>/thumbnails/<game>.thumb, StateThumbnail.cc),
+// outside every save/screenshot root, so they need their own root
+// here: Backup sends the file to thumbnails/<game>.thumb under the
+// game's remote folder, Restore writes it back into this folder
+// (never next to the ROM), where Library/Recent read it from.
+// State thumbnail sidecars ("<state file>.thumb") are separate
+// root-level files and keep following the save root as before.
+std::string thumbnailRootFor(const BackupFolderJob &job)
+{
+	if(job.thumbnailRoot.size())
+		return job.thumbnailRoot;
+	return std::string{contentThumbnailDirectory(job.ctx,
+		job.shortSystemName)};
+}
+
 BackupFolderResult runBackupOne(const BackupFolderJob &job, bool dryRun,
 	bool allowLocalOverwrite, BackupDirection direction,
 	const ResolvedChildDir &resolvedSystemDir = {})
@@ -1018,10 +1035,67 @@ BackupFolderResult runBackupOne(const BackupFolderJob &job, bool dryRun,
 		!FS::exists(job.saveRoot.c_str());
 	if(saveRootMissingPlain && !dryRun)
 		ensurePlainDir(job.saveRoot);
-	if(job.screenshotRoot.size() && !dryRun &&
-		!isUri(job.screenshotRoot) && !FS::exists(job.screenshotRoot.c_str()))
-		ensurePlainDir(job.screenshotRoot);
+	// empty screenshotRoot follows the per-game save root (manual
+	// multi-folder jobs, where each game has its own ROM folder)
+	const std::string &screenshotRoot = job.screenshotRoot.size()
+		? job.screenshotRoot : job.saveRoot;
+	if(!dryRun && !isUri(screenshotRoot) &&
+		!FS::exists(screenshotRoot.c_str()))
+		ensurePlainDir(screenshotRoot);
+	// Restore target for the content thumbnail; create the folder
+	// on a real Restore so a fresh install (nothing played yet,
+	// thumbnails/ never created) can receive it
+	auto thumbnailRoot = thumbnailRootFor(job);
+	diagLog(std::format("runBackup thumbnailRoot:{}", thumbnailRoot));
+	if(!dryRun && direction == BackupDirection::Restore &&
+		thumbnailRoot.size() && !isUri(thumbnailRoot) &&
+		!FS::exists(thumbnailRoot.c_str()))
+		ensurePlainDir(thumbnailRoot);
 	FileMap local;
+	// All-games runs pre-list each distinct root once (see
+	// rootListings): filter this game's files out of the shared
+	// listing instead of enumerating the folder per game.
+	auto cachedListing = [&](const std::string &root)
+		-> const std::vector<std::pair<std::string, std::string>> *
+	{
+		if(!job.rootListings)
+			return nullptr;
+		auto it = job.rootListings->find(root);
+		return it == job.rootListings->end() ? nullptr : &it->second;
+	};
+	if(auto *listing = cachedListing(job.saveRoot))
+	{
+		auto savesPrefix = job.contentName + "/saves/";
+		auto shotsPrefix = job.contentName + "/screenshots/";
+		for(auto &[rel, uri] : *listing)
+		{
+			if(rel.find('/') == std::string::npos)
+			{
+				if(backupGameNameForRootFile(rel, job.stateExt) ==
+					job.contentName)
+					local.try_emplace(rel, FileEntry{uri, true});
+			}
+			else if(rel.starts_with(savesPrefix))
+				local.try_emplace("saves/" +
+					rel.substr(savesPrefix.size()),
+					FileEntry{uri, true});
+			else if(screenshotRoot == job.saveRoot &&
+				rel.starts_with(shotsPrefix))
+				local.try_emplace("screenshots/" +
+					rel.substr(shotsPrefix.size()),
+					FileEntry{uri, true});
+		}
+		if(screenshotRoot != job.saveRoot)
+		{
+			if(auto *shotListing = cachedListing(screenshotRoot))
+				for(auto &[rel, uri] : *shotListing)
+					if(rel.starts_with(shotsPrefix))
+						local.try_emplace("screenshots/" +
+							rel.substr(shotsPrefix.size()),
+							FileEntry{uri, true});
+		}
+	}
+	else
 	{
 		bool listed = false;
 		try
@@ -1088,8 +1162,45 @@ BackupFolderResult runBackupOne(const BackupFolderJob &job, bool dryRun,
 		// autosave slots: <saveRoot>/<contentName>/saves/**
 		collectLocalSub(job.saveRoot, "saves");
 		// screenshots: <screenshotDir>/<contentName>/screenshots/**
-		if(job.screenshotRoot.size())
-			collectLocalSub(job.screenshotRoot, "screenshots");
+		collectLocalSub(screenshotRoot, "screenshots");
+	}
+	// Content thumbnail and Library metadata sidecars:
+	// <thumbnailRoot>/<contentName>.thumb plus the Pro custom
+	// cover (.cover) and favorite/name/cover-mode metadata
+	// (.meta), keyed thumbnails/<contentName>.<ext> to match
+	// their remote layout under the game's backup folder.
+	// All-games runs filter them out of the shared
+	// thumbnails-folder listing (enumerated once, see
+	// runBackupAll); a single-game run (Auto Backup) finds them
+	// by name in one listing of that folder. Either way they
+	// were found by name in a trusted local folder listing, so
+	// identical-file skipping on Restore is allowed. Restore
+	// writes them back into the thumbnails folder through the
+	// generic thumbnails/ routing in localTargetFor().
+	if(thumbnailRoot.size())
+	{
+		for(auto ext : {".thumb", ".cover", ".meta"})
+		{
+			auto fileName = job.contentName + ext;
+			// The Library list is not backed up (see
+			// StateThumbnail.hh): "library.meta" is the legacy
+			// list mirror, never a game's metadata to carry.
+			// (collections.meta keeps riding along as before.)
+			if(fileName == "library.meta")
+				continue;
+			if(job.rootListings)
+			{
+				if(auto *listing = cachedListing(thumbnailRoot))
+					for(auto &[rel, uri] : *listing)
+						if(rel == fileName)
+							local.try_emplace("thumbnails/" + fileName,
+								FileEntry{uri, true});
+			}
+			else if(auto found = findChild(ctx, thumbnailRoot,
+				fileName, false))
+				local.try_emplace("thumbnails/" + fileName,
+					FileEntry{*found, true});
+		}
 	}
 	diagLog("runBackup collect remote");
 	FileMap remote;
@@ -1104,8 +1215,13 @@ BackupFolderResult runBackupOne(const BackupFolderJob &job, bool dryRun,
 	auto localTargetFor = [&](const std::string &rel)
 		-> std::pair<std::string, std::string>
 	{
+		if(rel.starts_with("thumbnails/"))
+			// content thumbnail: back into the app folder's
+			// thumbnails/ (EmuEx/<system>/thumbnails/), where
+			// Library/Recent read it, never next to the ROM
+			return {thumbnailRoot, rel.substr(11)};
 		if(rel.starts_with("screenshots/"))
-			return {job.screenshotRoot, job.contentName + "/" + rel};
+			return {screenshotRoot, job.contentName + "/" + rel};
 		if(rel.starts_with("saves/"))
 			return {job.saveRoot, job.contentName + "/" + rel};
 		return {job.saveRoot, rel};
@@ -1118,6 +1234,13 @@ BackupFolderResult runBackupOne(const BackupFolderJob &job, bool dryRun,
 
 	for(auto &rel : keys)
 	{
+		if(rel == "thumbnails/library.meta")
+		{
+			// legacy Library list mirror: neither backed up
+			// nor restored (see StateThumbnail.hh)
+			diagLog("runBackup decision skip library list mirror");
+			continue;
+		}
 		diagLog(std::format("runBackup file {}", rel));
 		auto localIt = local.find(rel);
 		auto remoteIt = remote.find(rel);
@@ -1155,8 +1278,10 @@ BackupFolderResult runBackupOne(const BackupFolderJob &job, bool dryRun,
 			diagLog(std::format("runBackup decision remote-only receive {}", rel));
 			if(dryRun)
 				continue;
-			// screenshots received into the screenshot folder, everything else
-			// into the save folder, mirroring the local layout
+			// screenshots received into the screenshot folder,
+			// content thumbnails into the app thumbnails folder,
+			// everything else into the save folder, mirroring
+			// the local layout
 			auto [localRoot, localRel] = localTargetFor(rel);
 			std::vector<uint8_t> data;
 			if(readFile(ctx, remoteIt->second.uri, data) &&
@@ -1393,10 +1518,94 @@ BackupFolderResult runBackupAll(const BackupFolderJob &job, bool dryRun,
 		result.backupFolderInaccessible = true;
 		return result;
 	}
-	auto games = collectGameNames(ctx, job.saveRoot, job.stateExt, true);
+	auto primaryGames = collectGameNames(ctx, job.saveRoot,
+		job.stateExt, true);
+	auto games = primaryGames;
 	for(auto &name : collectGameNames(ctx, job.screenshotRoot,
 		job.stateExt, false))
 		games.insert(name);
+	// Content thumbnails and Library metadata sidecars
+	// (.thumb/.cover/.meta): enumerate the thumbnails folder
+	// exactly once for the whole run. The listing both discovers
+	// games that have a thumbnail or metadata but no saves (they
+	// must still backup / restore) and is handed to the per-game
+	// runs through rootListings below, so no game re-enumerates
+	// the folder.
+	auto thumbnailRoot = thumbnailRootFor(job);
+	std::vector<std::pair<std::string, std::string>> thumbnailListing;
+	if(thumbnailRoot.size())
+	{
+		struct ThumbState
+		{
+			std::vector<std::pair<std::string, std::string>> *listing;
+			std::set<std::string> *games;
+		} thumbState{&thumbnailListing, &games};
+		try
+		{
+			ctx.forEachInDirectoryUri(thumbnailRoot.c_str(),
+				[&thumbState](const FS::directory_entry &e)
+				{
+					std::string name{e.name()};
+					if(name.empty() || name.starts_with('.') ||
+						isBackupName(name) ||
+						// legacy Library list mirror is not
+						// backed up and must not discover a
+						// pseudo-game "library" (collections.meta
+						// still does, deliberately)
+						name == "library.meta" ||
+						e.type() != FS::file_type::regular)
+						return true;
+					size_t extSize = hasExt(name, ".thumb") ? 6 :
+						hasExt(name, ".cover") ? 6 :
+						hasExt(name, ".meta") ? 5 : 0;
+					if(!extSize || name.size() <= extSize)
+						return true;
+					thumbState.listing->emplace_back(name,
+						std::string{e.path()});
+					thumbState.games->insert(
+						name.substr(0, name.size() - extSize));
+					return true;
+				}, {.test = true});
+		}
+		catch(std::exception &err)
+		{
+			log.error("error listing {}:{}", thumbnailRoot, err.what());
+			diagLog(std::format("thumbnail listing exception {}: {}",
+				thumbnailRoot, err.what()));
+		}
+		diagLog(std::format("thumbnail listing {} entries:{}",
+			thumbnailRoot, thumbnailListing.size()));
+	}
+	// Multi-folder routing (Saves = Same As Content): every Library /
+	// Recent game is processed against its own ROM folder, and games
+	// whose saves only exist in the fallback app folder (restored
+	// before being scanned) are included as well.
+	std::map<std::string, std::string> gameRoots;
+	for(auto &[name, root] : job.gameSaveRoots)
+	{
+		gameRoots.emplace(name, root);
+		games.insert(name);
+	}
+	std::set<std::string> fallbackGames;
+	if(job.fallbackSaveRoot.size() &&
+		job.fallbackSaveRoot != job.saveRoot)
+	{
+		fallbackGames = collectGameNames(ctx, job.fallbackSaveRoot,
+			job.stateExt, true);
+		for(auto &name : fallbackGames)
+			games.insert(name);
+	}
+	// Which games each distinct ROM folder actually holds saves for,
+	// so Backup can fall back to the app folder copy when the ROM
+	// folder has none yet (Restore ran before the Library scan).
+	std::map<std::string, std::set<std::string>> rootGames;
+	if(direction == BackupDirection::Backup && gameRoots.size())
+	{
+		for(auto &[name, root] : gameRoots)
+			if(!rootGames.contains(root))
+				rootGames.emplace(root, collectGameNames(ctx, root,
+					job.stateExt, true));
+	}
 	if(systemDir.size())
 	{
 		for(auto &name : collectGameNames(ctx, systemDir,
@@ -1432,6 +1641,124 @@ BackupFolderResult runBackupAll(const BackupFolderJob &job, bool dryRun,
 		}
 	}
 	diagLog(std::format("runBackupAll {} games", games.size()));
+	// Enumerate each distinct local root once, however many games
+	// share it: root files plus each known game's saves/screenshots
+	// subfolders. Per-game runs filter from this shared listing
+	// instead of querying the folder again (1000 games in one
+	// folder = one enumeration). The thumbnails folder joins as
+	// one more root, reusing the single listing taken above for
+	// game-name discovery instead of enumerating it again.
+	std::shared_ptr<const std::map<std::string,
+		std::vector<std::pair<std::string, std::string>>>> rootListings;
+	{
+		std::set<std::string> roots{job.saveRoot};
+		if(job.fallbackSaveRoot.size())
+			roots.insert(job.fallbackSaveRoot);
+		if(job.screenshotRoot.size())
+			roots.insert(job.screenshotRoot);
+		for(auto &[name, root] : gameRoots)
+			roots.insert(root);
+		// Only a thumbnails folder distinct from every save root
+		// gets its own listing entry; if a configured root ever
+		// coincides with it, that root's listing already contains
+		// the "<game>.thumb" files and must not be replaced.
+		bool thumbnailRootDistinct = thumbnailRoot.size() &&
+			!roots.contains(thumbnailRoot);
+		if(thumbnailRootDistinct)
+			roots.insert(thumbnailRoot);
+		auto listings = std::make_shared<std::map<std::string,
+			std::vector<std::pair<std::string, std::string>>>>();
+		for(auto &root : roots)
+		{
+			auto &listing = (*listings)[root];
+			if(thumbnailRootDistinct && root == thumbnailRoot)
+			{
+				listing = thumbnailListing;
+				diagLog(std::format("root listing {} entries:{} (thumbnails)",
+					root, listing.size()));
+				continue;
+			}
+			struct ListState
+			{
+				ApplicationContext ctx;
+				const std::set<std::string> *games;
+				std::vector<std::pair<std::string,
+					std::string>> *listing;
+			} state{ctx, &games, &listing};
+			try
+			{
+				ctx.forEachInDirectoryUri(root.c_str(),
+					[state = &state](const FS::directory_entry &e)
+					{
+						std::string name{e.name()};
+						if(name.empty() ||
+							name.starts_with('.') ||
+							isBackupName(name))
+							return true;
+						if(e.type() ==
+							FS::file_type::regular)
+						{
+							state->listing->emplace_back(name,
+								std::string{e.path()});
+							return true;
+						}
+						if(e.type() !=
+								FS::file_type::directory ||
+							!state->games->contains(name))
+							return true;
+						// known game folder: collect its
+						// saves/screenshots subfolders
+						std::string gameDir{e.path()};
+						try
+						{
+							state->ctx.forEachInDirectoryUri(
+								gameDir.c_str(),
+								[state, &name](
+									const FS::directory_entry &sub)
+								{
+									std::string subName{
+										sub.name()};
+									if(sub.type() !=
+											FS::file_type::
+												directory ||
+										(subName != "saves" &&
+											subName !=
+												"screenshots"))
+										return true;
+									FileMap files;
+									walkDir(state->ctx,
+										std::string{sub.path()},
+										name + "/" + subName,
+										files, 0, true);
+									for(auto &[rel, entry] :
+										files)
+										state->listing->
+											emplace_back(rel,
+												entry.uri);
+									return true;
+								}, {.test = true});
+						}
+						catch(std::exception &err)
+						{
+							diagLog(std::format(
+								"root listing game dir "
+								"exception {}:{}",
+								name, err.what()));
+						}
+						return true;
+					}, {.test = true});
+			}
+			catch(std::exception &err)
+			{
+				diagLog(std::format(
+					"root listing exception {}:{}",
+					root, err.what()));
+			}
+			diagLog(std::format("root listing {} entries:{}",
+				root, listing.size()));
+		}
+		rootListings = std::move(listings);
+	}
 	int done = 0;
 	for(auto &contentName : games)
 	{
@@ -1440,6 +1767,46 @@ BackupFolderResult runBackupAll(const BackupFolderJob &job, bool dryRun,
 		auto subJob = job;
 		subJob.contentName = contentName;
 		subJob.progress = {};
+		subJob.gameSaveRoots.clear();
+		subJob.rootListings = rootListings;
+		subJob.thumbnailRoot = thumbnailRoot;
+		if(auto it = gameRoots.find(contentName); it != gameRoots.end())
+		{
+			if(job.gameRootsAreLegacySource)
+			{
+				// Default/App Folder: the app folder (saveRoot)
+				// is the single source. Backup falls back to the
+				// legacy ROM folder only for games not adopted
+				// yet; Restore always writes to the app folder.
+				if(direction == BackupDirection::Backup &&
+					!primaryGames.contains(contentName) &&
+					rootGames[it->second].contains(contentName))
+					subJob.saveRoot = it->second;
+			}
+			else
+			{
+				// Same As Content, known ROM folder: Restore
+				// always writes next to the ROM; Backup reads
+				// there, unless only the fallback app folder
+				// holds this game's saves so far
+				subJob.saveRoot = it->second;
+				if(direction == BackupDirection::Backup &&
+					job.fallbackSaveRoot.size() &&
+					fallbackGames.contains(contentName) &&
+					!rootGames[it->second].contains(contentName))
+					subJob.saveRoot = job.fallbackSaveRoot;
+			}
+		}
+		else if(job.fallbackSaveRoot.size())
+		{
+			// no known ROM folder: Restore lands in the app folder
+			// (adopted next to the ROM on first launch); Backup
+			// reads from wherever the saves actually are
+			if(direction == BackupDirection::Restore ||
+				(fallbackGames.contains(contentName) &&
+					!primaryGames.contains(contentName)))
+				subJob.saveRoot = job.fallbackSaveRoot;
+		}
 		BackupFolderResult sub;
 		try
 		{
@@ -1559,6 +1926,95 @@ const char *backupModeNoun(BackupDirection direction)
 
 } // namespace
 
+void adoptSavesFrom(ApplicationContext ctx,
+	std::string_view contentName, const std::string &sourceRoot,
+	const std::string &destRoot, std::string_view stateExt)
+{
+	if(contentName.empty() || sourceRoot.empty() ||
+		destRoot.empty() || sourceRoot == destRoot)
+		return;
+	try
+	{
+		// collect this game's files under a root, keyed the same
+		// way runBackupOne keys them (root files by name, autosave
+		// slots and screenshots by relative path)
+		auto collect = [&](const std::string &root)
+		{
+			FileMap files;
+			try
+			{
+				ctx.forEachInDirectoryUri(root.c_str(),
+					[&](const FS::directory_entry &e)
+					{
+						std::string name{e.name()};
+						if(e.type() == FS::file_type::regular &&
+							!isBackupName(name) &&
+							backupGameNameForRootFile(name,
+								stateExt) == contentName)
+							files.try_emplace(name, FileEntry{
+								std::string{e.path()}, true});
+						return true;
+					}, {.test = true});
+			}
+			catch(std::exception &err)
+			{
+				log.error("error listing {}:{}",
+					root, err.what());
+			}
+			for(auto sub : {"saves", "screenshots"})
+			{
+				auto gameDir = resolveChildDirEx(ctx, root,
+					std::string{contentName}, false);
+				if(gameDir.uri.size())
+				{
+					auto subDir = resolveChildDirEx(ctx,
+						gameDir.uri, sub, false);
+					if(subDir.uri.size())
+					{
+						walkDir(ctx, subDir.uri, sub, files);
+						continue;
+					}
+				}
+				walkDir(ctx, joinRel(root,
+					std::string{contentName} + "/" + sub),
+					sub, files);
+			}
+			return files;
+		};
+		auto sourceFiles = collect(sourceRoot);
+		if(sourceFiles.empty())
+			return;
+		auto localFiles = collect(destRoot);
+		for(auto &[rel, entry] : sourceFiles)
+		{
+			if(localFiles.contains(rel))
+				continue; // destination always wins
+			std::vector<uint8_t> data;
+			if(!readFile(ctx, entry.uri, data))
+				continue;
+			std::string localRel = rel.starts_with("saves/") ||
+					rel.starts_with("screenshots/")
+				? std::string{contentName} + "/" + rel : rel;
+			if(writeFile(ctx, destRoot, localRel, data))
+			{
+				log.info("adopted save {} -> {}/{}",
+					rel, destRoot, localRel);
+				// Keep the source copy as a leftover. While the
+				// destination file exists it always wins above,
+				// and reads/writes use destRoot, so the leftover
+				// is never read or grown independently.
+			}
+			else
+				log.error("could not adopt save {}",
+					rel);
+		}
+	}
+	catch(std::exception &err)
+	{
+		log.error("adoptSavesFrom failed:{}", err.what());
+	}
+}
+
 BackupFolderResult planBackupFolderJob(const BackupFolderJob &job,
 	BackupDirection direction)
 {
@@ -1591,24 +2047,93 @@ std::optional<BackupFolderJob> EmuApp::captureBackupFolderJob(
 	// Options > File Paths > Backup. Set: Auto Backup of just the
 	// closing game, captured before closeSystem() clears it.
 	job.contentName = contentName;
-	// Save root without a loaded game: the configured saves folder,
-	// else the loaded game's save folder, else the last ROM folder
-	// (the default "content folder" saves location), else the
-	// fallback app saves folder.
+	// Save root resolution. A user-picked saves folder is a
+	// single root. The default (unset) and App Folder both mean
+	// the app saves folder, even when no game is loaded.
+	// Explicit Same As Content keeps saves next to each ROM, so
+	// a manual all-games job additionally captures every Library
+	// / Recent game's ROM folder and routes per game (see
+	// gameSaveRoots); the primary root stays the loaded game's
+	// folder, else the last ROM folder, else the app folder,
+	// for games in neither list. Auto Backup (contentName set)
+	// follows the same root for the closing game.
+	// Manual all-games jobs capture every Library / Recent game's
+	// ROM folder: as the per-game root for explicit Same As
+	// Content, and as a legacy read source for the default/App
+	// Folder (saves not adopted into the app folder yet).
+	auto captureGameRoots = [&]()
+	{
+		std::set<std::string> seen;
+		auto addGameRoot = [&](std::string_view path,
+			std::string_view name)
+		{
+			if(path.empty() || name.empty() ||
+				!seen.emplace(name).second)
+				return;
+			auto parent = FS::dirnameUri(
+				CStringView{std::string{path}});
+			if(parent.empty() || parent == ".")
+				return;
+			job.gameSaveRoots.emplace_back(
+				std::string{name}, std::string{parent});
+		};
+		// Library first: its names are the content names and
+		// duplicates already collapsed to one entry
+		for(auto &e : libraryContent)
+			addGameRoot(e.path, e.name);
+		for(auto &e : recentContent)
+		{
+			// Recent stores the display name, which may carry
+			// the file extension; the content name (save file
+			// base) does not
+			addGameRoot(e.path, withoutDotExtension(e.name));
+		}
+	};
 	if(system().userSaveDirectory().size() &&
-		system().userSaveDirectory() != optionSavePathDefaultToken)
+		system().userSaveDirectory() != optionSavePathDefaultToken &&
+		system().userSaveDirectory() != optionSavePathContentToken)
 		job.saveRoot = system().userSaveDirectory();
-	else if(system().contentSaveDirectory().size())
-		job.saveRoot = system().contentSaveDirectory();
-	else if(contentSearchPath.size())
-		job.saveRoot = contentSearchPath;
-	else
-		// create=true: before the content folder is ever set this
-		// folder does not exist yet, and Restore must still work
+	else if(system().userSaveDirectory() !=
+		optionSavePathContentToken)
+	{
 		job.saveRoot = system().fallbackSaveDirectory(true);
-	job.screenshotRoot = screenshotDirectory();
-	if(job.screenshotRoot.empty())
-		job.screenshotRoot = job.saveRoot;
+		if(contentName.empty())
+		{
+			job.gameRootsAreLegacySource = true;
+			captureGameRoots();
+		}
+	}
+	else
+	{
+		if(system().contentSaveDirectory().size())
+			job.saveRoot = system().contentSaveDirectory();
+		else if(contentSearchPath.size())
+			job.saveRoot = contentSearchPath;
+		else
+			// create=true: before the content folder is ever set
+			// this folder does not exist yet, and Restore must
+			// still work
+			job.saveRoot = system().fallbackSaveDirectory(true);
+		if(contentName.empty())
+		{
+			job.fallbackSaveRoot =
+				system().fallbackSaveDirectory(true);
+			captureGameRoots();
+		}
+	}
+	// A custom screenshot folder stays a single root; the default
+	// follows each game's save root (empty screenshotRoot)
+	if(userScreenshotPath.size() &&
+		userScreenshotPath != optionUserPathContentToken)
+		job.screenshotRoot = screenshotDirectory();
+	// Content thumbnails always live in the app folder, whatever
+	// the Saves location is. Captured for manual all-games jobs
+	// and Auto Backup alike: on Close Content the thumbnail is
+	// captured synchronously in closeSystem() and Auto Backup is
+	// deferred past it, so the closing game's fresh thumbnail is
+	// included in its backup.
+	job.thumbnailRoot = std::string{contentThumbnailDirectory(
+		appContext(), job.shortSystemName)};
 	job.stateExt = system().stateFilenameExt();
 	job.remoteRootCache = backupFolderRemoteRootCache;
 	// diagnostic log in the app media folder (user-visible via file
@@ -1888,7 +2413,7 @@ void EmuApp::confirmAndRunBackupFolderJob(BackupFolderJob job, const Input::Even
 				{
 					app->postErrorMessage(backupResultSecs,
 						std::format("{} failed: backup folder is not accessible.\n"
-						"Select it again in Options > File Paths > Backup Folder",
+						"Select it again in Backup > Backup Folder",
 						backupModeNoun(state->direction)));
 				}
 				else
@@ -2016,10 +2541,10 @@ void EmuApp::startManualBackup(const Input::Event &e,
 		{
 			if(state->game.size())
 				updateBackupStatus(state->app, std::format(
-					"{}: {}",
+					"{}: {} ({}/{})",
 					backupPhase ? backupModeVerb(state->direction)
 						: "Checking",
-					state->game));
+					state->game, state->done + 1, state->total));
 		});
 	};
 	confirmAndRunBackupFolderJob(*job, e,
@@ -2146,7 +2671,7 @@ void EmuApp::pumpAutoBackupQueue()
 			autoBackupOwnsStatus = false;
 			if(autoBackupBatchError)
 				postErrorMessage(4,
-					"Auto backup failed. Check the backup folder in Options > File Paths > Backup");
+					"Auto backup failed. Check the backup folder in Backup > Backup Folder");
 			else if(autoBackupBatchDone > 1)
 				postMessage(4, false, "Auto backup done");
 			else if(autoBackupBatchDone == 1)

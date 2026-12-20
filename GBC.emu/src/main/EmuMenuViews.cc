@@ -208,7 +208,6 @@ public:
 	{
 		loadPathItems();
 		item.emplace_back(&cheatsPath);
-		loadBackupItems();
 	}
 };
 

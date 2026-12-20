@@ -23,6 +23,7 @@
 #include <emuframework/GUIOptionView.hh>
 #include <emuframework/FilePathOptionView.hh>
 #include <emuframework/FilePicker.hh>
+#include <emuframework/PromoDialogs.hh>
 #include <emuframework/Option.hh>
 #include <emuframework/StateThumbnail.hh>
 #include "gui/AutosaveSlotView.hh"
@@ -40,6 +41,118 @@ using namespace IG;
 constexpr SystemLogger log{"App"};
 static EmuApp *gAppPtr{};
 constexpr float pausedVideoBrightnessScale = .75f;
+
+// diag43: if the previous system-picker operation never reached a
+// terminal stage (process killed while the picker/provider had the
+// foreground, most likely), copy picker-breadcrumb.log somewhere the
+// user can read it and return a message naming the last stage.
+// Heartbeat/trim lines are not stages; they only timestamp the death.
+static std::string checkPickerBreadcrumb(ApplicationContext ctx)
+{
+	try
+	{
+		auto srcPath = FS::pathString(ctx.supportPath(), "picker-breadcrumb.log");
+		std::string content;
+		if(auto *f = std::fopen(srcPath.c_str(), "rb"))
+		{
+			char buf[4096];
+			size_t n;
+			while((n = std::fread(buf, 1, sizeof(buf), f)) > 0)
+				content.append(buf, n);
+			std::fclose(f);
+		}
+		if(content.empty())
+			return {};
+		// examine only the segment after the last picker-launch
+		bool inSegment = false, terminal = false;
+		std::string lastStage, lastTime;
+		size_t pos = 0;
+		while(pos < content.size())
+		{
+			auto nl = content.find('\n', pos);
+			auto line = content.substr(pos, nl == std::string::npos ? nl : nl - pos);
+			pos = nl == std::string::npos ? content.size() : nl + 1;
+			auto sp = line.find(' ');
+			if(sp == std::string::npos)
+				continue;
+			auto stage = line.substr(sp + 1);
+			if(stage == "picker-launch" || stage.starts_with("java-uncaught"))
+			{
+				inSegment = true;
+				terminal = false;
+				lastStage = stage;
+				lastTime = line.substr(0, sp);
+				continue;
+			}
+			if(!inSegment)
+				continue;
+			if(stage == "heartbeat" || stage.starts_with("java-trimMemory") ||
+				stage == "java-lowMemory")
+			{
+				lastTime = line.substr(0, sp); // death approx. after this
+				continue;
+			}
+			// diag45: lifecycle/native-init stages only refine where
+			// recreation stopped; they must not clear a terminal
+			// stage already reached (onResume-done follows
+			// delegate-done on the success path)
+			if(stage.starts_with("java-app-") || stage.starts_with("java-activity-") ||
+				stage.starts_with("java-onActivityResult-entry") ||
+				stage.starts_with("java-onNewIntent") || stage.starts_with("native-"))
+			{
+				if(!terminal)
+				{
+					lastStage = stage;
+					lastTime = line.substr(0, sp);
+				}
+				continue;
+			}
+			lastStage = stage;
+			lastTime = line.substr(0, sp);
+			terminal = stage == "prepareDraw-done" || stage == "delegate-done" ||
+				stage == "picker-launch-failed" || stage == "java-uri-null" ||
+				stage == "java-picker-cancelled" || stage == "reported-incomplete" ||
+				stage == "onPicked-invalid-extension" || stage == "java-result-stashed"; // diag44: recovered
+		}
+		if(!inSegment)
+			return {};
+		// diag47: always refresh the user-readable copy at startup,
+		// even when the segment reached a terminal stage; otherwise a
+		// crash after delegate-done leaves a stale copy ending at
+		// picker-launch (the diag46 log may have been exactly that)
+		// copy the log where a file manager can reach it: the app
+		// media folder (Android/media/<pkg>) when available, plus
+		// the external files folder (Android/data/<pkg>/files)
+		std::string copiedTo;
+		auto copyTo = [&](const FS::PathString &dir)
+		{
+			if(!dir.size())
+				return;
+			auto dst = FS::pathString(dir, "picker-breadcrumb.log");
+			if(auto *f = std::fopen(dst.c_str(), "wb"))
+			{
+				std::fwrite(content.data(), 1, content.size(), f);
+				std::fclose(f);
+				if(copiedTo.empty())
+					copiedTo = dst.data();
+			}
+		};
+		for(auto &loc : ctx.rootFileLocations())
+			copyTo(loc.root.path);
+		copyTo(ctx.storagePath());
+		if(terminal)
+			return {};
+		// mark reported so this does not repeat on every startup
+		ctx.pickerBreadcrumb("reported-incomplete");
+		return std::format(
+			"Previous session ended during file picking.\nLast stage: {} (time {})\nLog copied to:\n{}",
+			lastStage, lastTime, copiedTo);
+	}
+	catch(...)
+	{
+		return {};
+	}
+}
 
 EmuApp::EmuApp(ApplicationInitParams initParams, ApplicationContext &ctx):
 	Application{initParams},
@@ -143,7 +256,8 @@ void EmuApp::captureContentThumbnail()
 {
 	if(!system().hasContent() || !video.image())
 		return;
-	auto path = contentThumbnailPath(system().contentLocation());
+	auto path = contentThumbnailPath(appContext(), system().shortSystemName(),
+		system().contentName(), true);
 	if(path.empty())
 		return;
 	video.captureContentThumbnail(std::move(path));
@@ -371,6 +485,10 @@ void EmuApp::mainInitCommon(ApplicationInitParams initParams, ApplicationContext
 			textureBufferMode = renderer.validateTextureBufferMode(textureBufferMode);
 			viewManager.defaultFace = {renderer, fontManager.makeSystem(), fontSettings(win)};
 			viewManager.defaultBoldFace = {renderer, fontManager.makeBoldSystem(), fontSettings(win)};
+			nameSmallFace = {renderer, fontManager.makeSystem(),
+				Data::FontSettings{fontSettings(win).pixelHeight() * 4 / 5}};
+			nameLargeFace = {renderer, fontManager.makeSystem(),
+				Data::FontSettings{fontSettings(win).pixelHeight() * 5 / 4}};
 			ViewAttachParams viewAttach{viewManager, win, renderer.task()};
 			auto &vController = inputManager.vController;
 			auto &winData = win.makeAppData<MainWindowData>(viewAttach, vController, videoLayer, system());
@@ -385,6 +503,48 @@ void EmuApp::mainInitCommon(ApplicationInitParams initParams, ApplicationContext
 			}
 			winData.viewController.placeElements();
 			winData.viewController.pushAndShow(makeView(viewAttach, ViewID::MAIN_MENU));
+			ctx.pickerBreadcrumb("native-emuapp-window-created"); // diag45
+			if(auto msg = checkPickerBreadcrumb(ctx); !msg.empty()) // diag43
+				postErrorMessage(10, msg);
+			// diag44: a picker result stashed after the process was
+			// killed in the system picker; finish the Library add
+			// the user started instead of losing the selection
+			if(auto recovered = ctx.takeRecoveredPickerResult(); !recovered.empty())
+			{
+				auto nl1 = recovered.find('\n');
+				auto nl2 = nl1 == std::string::npos ? nl1 : recovered.find('\n', nl1 + 1);
+				if(nl1 != std::string::npos && nl2 != std::string::npos)
+				{
+					auto purpose = recovered.substr(0, nl1);
+					auto uri = recovered.substr(nl1 + 1, nl2 - nl1 - 1);
+					auto name = recovered.substr(nl2 + 1);
+					ctx.pickerBreadcrumb("recovered-result-consumed");
+					ctx.pickerBreadcrumb(std::format(
+						"recovered-merge-entry purpose={} librarySize={}",
+						purpose, libraryContent.size()).c_str()); // diag45
+					if(purpose == "library-add" && !uri.empty() &&
+						(hasArchiveExtension(name) || AppMeta::defaultFsFilter(name)))
+					{
+						auto displayName = name;
+						if(auto dot = displayName.rfind('.'); dot != std::string::npos)
+							displayName.resize(dot);
+						std::vector<LibraryContentInfo> added;
+						added.push_back({FS::PathString{uri}, FS::FileString{displayName}});
+						auto result = libraryContent.merge(std::move(added));
+						ctx.pickerBreadcrumb(std::format(
+							"recovered-merge-result added={} duplicates={}",
+							result.added, result.duplicates).c_str()); // diag45
+						saveConfig();
+						postMessage(6, false, result.added ?
+							std::format("Added to library: {}", displayName) :
+							std::format("Already in library: {}", displayName));
+					}
+					else if(!name.empty())
+						postMessage(6, false,
+							std::format("File selection recovered: {} (please retry)", name));
+				}
+			}
+			ctx.pickerBreadcrumb("native-emuapp-recovered-checked"); // diag45
 			configureSecondaryScreens();
 			video.setRendererTask(renderer.task());
 			video.setTextureBufferMode(system(), textureBufferMode);
@@ -467,7 +627,24 @@ void EmuApp::mainInitCommon(ApplicationInitParams initParams, ApplicationContext
 							{
 								auto delegate = std::move(pendingSystemDirectoryPicker);
 								pendingSystemDirectoryPicker = {};
-								delegate(e.uri, e.displayName);
+								ctx.pickerBreadcrumb("delegate-dispatch"); // diag41
+								try // diag41: a picker-result handler must not take the app down
+								{
+									delegate(e.uri, e.displayName);
+									ctx.pickerBreadcrumb("delegate-done"); // diag43: terminal stage
+								}
+								catch(std::exception &err)
+								{
+									ctx.pickerBreadcrumb("delegate-exception"); // diag41
+									log.error("document picker delegate failed:{}", err.what());
+									postErrorMessage(std::format("Couldn't add file: {}", err.what()));
+								}
+								catch(...)
+								{
+									ctx.pickerBreadcrumb("delegate-exception"); // diag41
+									log.error("document picker delegate failed with unknown exception");
+									postErrorMessage("Couldn't add file");
+								}
 								return;
 							}
 							// e.g. "Browse For Folder/File" from the ROM
@@ -784,6 +961,45 @@ bool EmuApp::showSystemDirectoryPicker(SystemDirectoryPickerDelegate delegate)
 	return true;
 }
 
+bool EmuApp::showSystemDocumentPicker(SystemDirectoryPickerDelegate delegate, const char *purpose)
+{
+	if(!appContext().hasSystemDocumentPicker())
+		return false;
+	// Same pending-delegate rules as showSystemDirectoryPicker:
+	// cancellation arrives explicitly and must not be pre-cleared
+	// from an on-resume callback.
+	pendingSystemDirectoryPicker = std::move(delegate);
+	appContext().pickerBreadcrumb("picker-launch"); // diag41
+	appContext().pickerBreadcrumb("picker-launch-jni-entry"); // diag47
+	bool launched = appContext().showSystemDocumentPicker(purpose);
+	appContext().pickerBreadcrumb("picker-launch-jni-done"); // diag47
+	if(!launched)
+	{
+		appContext().pickerBreadcrumb("picker-launch-failed"); // diag41
+		pendingSystemDirectoryPicker = {};
+		return false;
+	}
+	return true;
+}
+
+bool EmuApp::showSystemImagePicker(SystemDirectoryPickerDelegate delegate)
+{
+	if(!appContext().hasSystemDocumentPicker())
+		return false;
+	pendingSystemDirectoryPicker = std::move(delegate);
+	if(!appContext().showSystemImagePicker())
+	{
+		pendingSystemDirectoryPicker = {};
+		return false;
+	}
+	return true;
+}
+
+void EmuApp::saveConfig()
+{
+	saveConfigFile(appContext());
+}
+
 void EmuApp::rememberFolderDisplayName(std::string_view path, std::string_view displayName)
 {
 	if(path.empty() || displayName.empty())
@@ -1075,6 +1291,9 @@ std::unique_ptr<YesNoAlertView> EmuApp::makeCloseContentView()
 				// Return to the main menu (home), not the file picker /
 				// recent content view the content was launched from.
 				viewController().popToRoot();
+				// back at the main menu after a game: count the
+				// session and show the review prompt when due
+				onContentClosedForReviewPrompt(*this);
 				return false;
 			}
 		});

@@ -18,6 +18,7 @@
 #include <ss/ss.h>
 #include <ss/cart.h>
 #include <ss/smpc.h>
+#include <ss/sound.h> // PERFDIAG diag7
 #include "mdfnDefs.hh"
 import system;
 import emuex;
@@ -175,6 +176,11 @@ constexpr auto regionToString(int t)
 	return "";
 }
 
+// PERFDIAG diag3 (diagnostic-only): defined in EmuSystemTask.cc
+void setDiagAsyncPacing(bool);
+void setDiagHybridPacing(bool); // PERFDIAG diag37: N64 Hybrid pacing (EmuSystemTask.cc)
+void setDiagVsyncPresent(bool); // PERFDIAG diag4
+
 class ConsoleOptionView : public TableView, public MainAppHelper
 {
 	TextMenuItem cartTypeItems[8]
@@ -329,6 +335,33 @@ class ConsoleOptionView : public TableView, public MainAppHelper
 			{
 				system().sessionOptionSet();
 				system().deinterlaceMode = DeinterlaceMode(item.id.val);
+			}
+		}
+	};
+
+	// diag39/41/78: Async Pacing 3-way selector, global setting (MAIN
+	// config, not per game), Full is the default (user decision
+	// 2026-12-20; Hybrid was the earlier default).
+	// Fast mode honours the user choice; Compatibility Mode
+	// forces the effective pacing Off without touching this.
+	TextMenuItem asyncPacingItems[3]
+	{
+		{"Off", attachParams(), {.id = 0}},
+		{"Hybrid", attachParams(), {.id = 1}},
+		{"Full (default)", attachParams(), {.id = 2}},
+	};
+
+	MultiChoiceMenuItem asyncPacingMode
+	{
+		"Async Pacing", attachParams(),
+		MenuId{system().asyncPacingMode},
+		asyncPacingItems,
+		{
+			.defaultItemOnSelect = [this](TextMenuItem &item)
+			{
+				system().asyncPacingMode = int(item.id.val);
+				system().applyModeSettings();
+				app().saveConfig();
 			}
 		}
 	};
@@ -494,6 +527,7 @@ public:
 		menuItems.emplace_back(&showHOverscan);
 		menuItems.emplace_back(&visibleVideoLines);
 		menuItems.emplace_back(&deinterlaceMode);
+		menuItems.emplace_back(&asyncPacingMode); // diag39
 		menuItems.emplace_back(&contentRotation);
 		menuItems.emplace_back(&widescreenMode);
 		menuItems.emplace_back(&inputHeading);
@@ -507,8 +541,9 @@ public:
 	}
 };
 
-class CustomSystemActionsView : public SystemActionsView
+class CustomSystemActionsView : public SystemActionsView, public MainAppHelper
 {
+	using MainAppHelper::system;
 private:
 	TextMenuItem options
 	{
@@ -516,10 +551,25 @@ private:
 		[this](Input::Event e) { pushAndShow(makeView<ConsoleOptionView>(), e); }
 	};
 
+	// diag39: the only added menu item. Default OFF = fast mode;
+	// ON = interpreter + normal pacing + forced Bob. Saved per game.
+	BoolMenuItem compatibilityModeItem
+	{
+		"Compatibility Mode (Slower)", attachParams(),
+		system().compatibilityMode,
+		[this](BoolMenuItem &item)
+		{
+			system().sessionOptionSet();
+			system().compatibilityMode = item.flipBoolValue(*this);
+			system().applyModeSettings();
+		}
+	};
+
 public:
 	CustomSystemActionsView(ViewAttachParams attach): SystemActionsView{attach, true}
 	{
 		item.emplace_back(&options);
+		item.emplace_back(&compatibilityModeItem);
 		loadStandardItems();
 	}
 };

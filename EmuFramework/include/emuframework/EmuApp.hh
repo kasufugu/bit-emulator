@@ -25,6 +25,7 @@
 #include <emuframework/EmuOptions.hh>
 #include <emuframework/AutosaveManager.hh>
 #include <emuframework/RecentContent.hh>
+#include <emuframework/LibraryContent.hh>
 #include <emuframework/RewindManager.hh>
 #include <emuframework/AssetManager.hh>
 #include <emuframework/InputManager.hh>
@@ -138,6 +139,16 @@ public:
 	using SystemDirectoryPickerDelegate =
 		std::function<void(CStringView path, std::string_view displayName)>;
 	bool showSystemDirectoryPicker(SystemDirectoryPickerDelegate);
+	// Same pending-delegate delivery as the directory picker, but
+	// opens the system document (single file) picker. Used by the
+	// Library's Add Files; returns false when unavailable.
+	bool showSystemDocumentPicker(SystemDirectoryPickerDelegate, const char *purpose = "");
+	// Same pending-delegate delivery, but the system picker only
+	// offers images. Used by the Library cover picker.
+	bool showSystemImagePicker(SystemDirectoryPickerDelegate);
+	// Persist the config file now (e.g. after a Library scan, so a
+	// force-stop before exit doesn't lose the scanned list)
+	void saveConfig();
 	// Display names captured when a folder was picked, keyed by
 	// path/URI, so folder labels (Saves/Screenshots/Cheats/Patches/
 	// Palettes/Backup/...) never query the SAF provider on the main
@@ -275,6 +286,9 @@ public:
 	bool mogaManagerIsActive() const { return bool(mogaManagerPtr); }
 	void setMogaManagerActive(bool on, bool notify);
 	void setMenuDetail(MenuDetail);
+	// write the config file immediately instead of waiting for exit
+	// (review prompt state must survive a force-stop)
+	void saveConfigNow() { saveConfigFile(appContext()); }
 	void closeBluetoothConnections();
 	ViewAttachParams attachParams();
 	Viewport makeViewport(const Window &win) const;
@@ -395,6 +409,11 @@ public:
 	Data::FontManager fontManager;
 	mutable Gfx::Renderer renderer;
 	ViewManager viewManager;
+	// Game-name faces for the Library/Recent Name Size setting:
+	// Small = 0.8x and Large = 1.25x the default face size,
+	// kept in sync by applyFontSize()
+	Gfx::GlyphTextureSet nameSmallFace;
+	Gfx::GlyphTextureSet nameLargeFace;
 	EmuAudio audio;
 	EmuVideo video;
 	EmuVideoLayer videoLayer;
@@ -410,6 +429,16 @@ public:
 	DrawableConfig windowDrawableConfig;
 	BluetoothAdapter bluetoothAdapter;
 	RecentContent recentContent;
+	LibraryContent libraryContent;
+	// Review prompt state (PromoDialogs.cc): closed-game session
+	// count, prompt state (0 = never shown, 1..2 = shown that many
+	// times, 3 = done) and the session count when last shown.
+	int reviewSessionCount{};
+	int reviewPromptState{};
+	int reviewLastShownSession{};
+	// runtime only: a Pro dialog was shown since app launch, so the
+	// review prompt stays quiet for the rest of this session
+	bool proDialogShownThisSession{};
 	FS::PathString contentSearchPath;
 	std::string userScreenshotPath;
 	std::string backupFolderPath;

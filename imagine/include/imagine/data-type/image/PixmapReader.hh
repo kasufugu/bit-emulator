@@ -59,6 +59,10 @@ class PixmapReader final: public PixmapReaderImpl
 public:
 	using PixmapReaderImpl::PixmapReaderImpl;
 	PixmapImage load(IO, PixmapReaderParams p = {}) const;
+	// Decode an image at a content URI (Android SAF pick). Returns
+	// an empty image on platforms without a URI decoder, so callers
+	// can fall back to load(IO) on an opened file.
+	PixmapImage loadUri(const char *uri, PixmapReaderParams p = {}) const;
 	PixmapImage load(const char *name, PixmapReaderParams p = {}) const;
 	PixmapImage loadAsset(const char *name, PixmapReaderParams p = {}, const char *appName = ApplicationMeta::name) const;
 };

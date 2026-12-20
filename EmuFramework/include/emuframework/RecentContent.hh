@@ -54,6 +54,9 @@ public:
 	auto begin() const { return recentContentList.begin(); }
 	auto end() const { return recentContentList.end(); }
 	void clear() { recentContentList.clear(); }
+	// Remove the entry with this path from the list only;
+	// the content file itself is not touched.
+	bool remove(std::string_view path);
 	void writeConfig(FileIO&) const;
 	void writeContent(FileIO&) const;
 	bool readConfig(MapIO&, unsigned key);
@@ -64,6 +67,38 @@ private:
 public:
 	static constexpr uint8_t defaultMaxRecentContent{20};
 	uint8_t maxRecentContent{defaultMaxRecentContent};
+
+	// Recent grid customization (Pro-only to change; the free package
+	// always displays the defaults but keeps stored values untouched
+	// so they survive if the config is carried over)
+	static constexpr uint8_t gridColumnsAuto{0};
+	uint8_t gridColumns{gridColumnsAuto}; // 0 = Auto, otherwise 2-6
+	enum class GridThumbnailSize : uint8_t { Small, Medium, Large };
+	GridThumbnailSize gridThumbnailSize{GridThumbnailSize::Medium};
+	bool gridShowNames{true};
+	enum class GridSortOrder : uint8_t { RecentlyPlayed, NameAZ, NameZA, FavoritesFirst };
+	GridSortOrder gridSortOrder{GridSortOrder::RecentlyPlayed};
+	// Game name text size (free in both packages; readability)
+	enum class NameSize : uint8_t { Small, Normal, Large };
+	NameSize gridNameSize{NameSize::Normal};
+	// Library customize settings are stored separately from Recent
+	// and do not inherit the values above; only the sort order
+	// default differs (name order instead of history order)
+	uint8_t libraryGridColumns{gridColumnsAuto};
+	GridThumbnailSize libraryGridThumbnailSize{GridThumbnailSize::Medium};
+	bool libraryGridShowNames{true};
+	// Collection chip row visibility (free + Pro toggle in the
+	// Library customize screen; default shown)
+	bool libraryShowCollections{true};
+	GridSortOrder libraryGridSortOrder{GridSortOrder::NameAZ};
+	NameSize libraryGridNameSize{NameSize::Normal};
+	// Grid/List switch is free in both packages (not Pro-gated).
+	// Defaults differ so the two screens don't look alike: Recent
+	// is a history, so it defaults to List (top = most recent);
+	// Library defaults to Grid.
+	enum class ViewMode : uint8_t { Grid, List };
+	ViewMode viewMode{ViewMode::List};
+	ViewMode libraryViewMode{ViewMode::Grid};
 };
 
 }

@@ -40,6 +40,8 @@ import android.view.Gravity;
 import android.view.DisplayCutout;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.Matrix;
+import android.media.ExifInterface;
 import android.graphics.PixelFormat;
 import android.graphics.Rect;
 import android.util.DisplayMetrics;
@@ -54,6 +56,7 @@ import android.content.pm.PackageManager;
 import android.content.pm.ShortcutManager;
 import android.content.pm.ShortcutInfo;
 import android.content.ContentResolver;
+import android.content.SharedPreferences;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.File;
@@ -171,7 +174,105 @@ public final class BaseActivity extends NativeActivity implements AudioManager.O
 	{
 		return getFilesDir().getAbsolutePath();
 	}
+
+	// diag41/45: see PickerBreadcrumb
+	void pickerBreadcrumb(String stage)
+	{
+		PickerBreadcrumb.write(this, stage);
+	}
 	
+
+	// diag44: picker-result recovery. On low-memory devices the
+	// process is often killed while the system picker is in the
+	// foreground; Android then recreates the activity and delivers
+	// onActivityResult with activityResultNativeUserData == 0, and
+	// the selection used to be dropped silently. Persist the
+	// pending picker (kind + purpose) before launching, and if the
+	// result arrives with no native user data, stash it so native
+	// code can recover it on startup (takeRecoveredPickerResult).
+	private SharedPreferences pickerPrefs()
+	{
+		return getSharedPreferences("pickerRecovery", Context.MODE_PRIVATE);
+	}
+	private void setPendingPicker(String kind, String purpose)
+	{
+		pickerPrefs().edit()
+			.putString("pendingKind", kind)
+			.putString("pendingPurpose", purpose != null ? purpose : "")
+			.commit();
+	}
+	private void clearPendingPicker()
+	{
+		pickerPrefs().edit().remove("pendingKind").remove("pendingPurpose").commit();
+	}
+	private String pendingPickerKind()
+	{
+		return pickerPrefs().getString("pendingKind", "");
+	}
+	private void stashRecoveredPickerResult(String uri, String name)
+	{
+		String purpose = pickerPrefs().getString("pendingPurpose", "");
+		pickerPrefs().edit()
+			.putString("recoveredPurpose", purpose)
+			.putString("recoveredUri", uri)
+			.putString("recoveredName", name != null ? name : "")
+			.remove("pendingKind").remove("pendingPurpose")
+			.commit();
+		pickerBreadcrumb("java-result-stashed");
+	}
+	// returns "purpose\nuri\nname" once, then clears the stash
+	String takeRecoveredPickerResult()
+	{
+		SharedPreferences prefs = pickerPrefs();
+		String uri = prefs.getString("recoveredUri", null);
+		if(uri == null)
+			return null;
+		String result = prefs.getString("recoveredPurpose", "") + "\n" + uri
+			+ "\n" + prefs.getString("recoveredName", "");
+		prefs.edit().remove("recoveredPurpose").remove("recoveredUri")
+			.remove("recoveredName").commit();
+		return result;
+	}
+
+	// diag43: while the system picker is in the foreground, append a
+	// heartbeat every 2s so the last line timestamps the process
+	// death to within ~2s if it is killed in the background
+	private boolean pickerHeartbeatRunning;
+	void startPickerHeartbeat()
+	{
+		if(pickerHeartbeatRunning)
+			return;
+		pickerHeartbeatRunning = true;
+		Thread t = new Thread(new Runnable()
+		{
+			@Override public void run()
+			{
+				while(activityResultNativeUserData != 0)
+				{
+					pickerBreadcrumb("heartbeat");
+					try { Thread.sleep(2000); }
+					catch(InterruptedException e) { break; }
+				}
+				pickerHeartbeatRunning = false;
+			}
+		});
+		t.setDaemon(true);
+		t.start();
+	}
+
+	// diag43: memory-pressure signals around a picker kill
+	@Override public void onTrimMemory(int level)
+	{
+		pickerBreadcrumb("java-trimMemory-" + level);
+		super.onTrimMemory(level);
+	}
+
+	@Override public void onLowMemory()
+	{
+		pickerBreadcrumb("java-lowMemory");
+		super.onLowMemory();
+	}
+
 	String cacheDir()
 	{
 		return getCacheDir().getAbsolutePath();
@@ -324,17 +425,52 @@ public final class BaseActivity extends NativeActivity implements AudioManager.O
 		startActivityForResult(btOn, REQUEST_BT_ON);
 	}
 	
+
+	// diag45: lifecycle stages, recorded only while a picker result
+	// is pending so normal startup/shutdown does not flood the log.
+	// After a kill in the picker these show how far recreation got
+	// before onActivityResult (which is delivered after onStart).
+	private void pickerLifecycleBreadcrumb(String stage)
+	{
+		if(!pendingPickerKind().isEmpty())
+			pickerBreadcrumb(stage);
+	}
+
+	@Override protected void attachBaseContext(Context newBase)
+	{
+		super.attachBaseContext(newBase);
+		pickerBreadcrumb("java-activity-attach");
+	}
+
 	@Override protected void onActivityResult(int requestCode, int resultCode, Intent intent)
 	{
+		// diag45: unconditional entry record (the diag41 record sits
+		// inside the RESULT_OK document branch, so a result that
+		// arrives in any other shape left no trace at all)
+		pickerBreadcrumb("java-onActivityResult-entry req=" + requestCode
+			+ " res=" + resultCode
+			+ " intent=" + (intent != null ? 1 : 0)
+			+ " data=" + (intent != null && intent.getData() != null ? 1 : 0)
+			+ " clip=" + (intent != null && intent.getClipData() != null ? 1 : 0)
+			+ " userData=" + (activityResultNativeUserData != 0 ? 1 : 0));
 		if(requestCode == REQUEST_BT_ON)
 		{
 			onBTOn(Bluetooth.nativeBta, resultCode == RESULT_OK);
 		}
 		else if(android.os.Build.VERSION.SDK_INT >= 21 && requestCode == REQUEST_OPEN_DOCUMENT_TREE &&
-			resultCode == RESULT_OK && intent != null && activityResultNativeUserData != 0)
+			resultCode == RESULT_OK && intent != null)
 		{
 			final ContentResolver resolver = getContentResolver();
 			final Uri uri = intent.getData();
+			if(uri == null) // diag41: treat as cancel, never dereference
+			{
+				pickerBreadcrumb("java-uri-null");
+				if(activityResultNativeUserData != 0)
+					uriPickCancelled(activityResultNativeUserData);
+				activityResultNativeUserData = 0;
+				clearPendingPicker(); // diag44
+				return;
+			}
 			// Take only the flags actually granted; asking for write
 			// when only read was granted throws SecurityException and
 			// would lose the selection entirely.
@@ -349,16 +485,33 @@ public final class BaseActivity extends NativeActivity implements AudioManager.O
 				Log.i(logTag, "takePersistableUriPermission exception:" + e.toString());
 			}
 			final Uri dirUri = DocumentsContract.buildDocumentUriUsingTree(uri, DocumentsContract.getTreeDocumentId(uri));
-			final String displayName = ContentResolverUtils.uriDisplayName(resolver, dirUri);
-			uriPicked(activityResultNativeUserData, dirUri.toString(), displayName);
+			String displayName = ContentResolverUtils.uriDisplayName(resolver, dirUri);
+			if(displayName == null) displayName = ""; // diag43: native side must never get null
+			if(activityResultNativeUserData != 0)
+			{
+				clearPendingPicker(); // diag44
+				uriPicked(activityResultNativeUserData, dirUri.toString(), displayName);
+			}
+			else if(pendingPickerKind().equals("tree")) // diag44: process was killed in the picker
+				stashRecoveredPickerResult(dirUri.toString(), displayName);
 			activityResultNativeUserData = 0;
 		}
 		else if(android.os.Build.VERSION.SDK_INT >= 19 && requestCode == REQUEST_OPEN_DOCUMENT &&
-			resultCode == RESULT_OK && intent != null && activityResultNativeUserData != 0)
+			resultCode == RESULT_OK && intent != null)
 		{
 			// handles both ACTION_OPEN_DOCUMENT & ACTION_CREATE_DOCUMENT
+			pickerBreadcrumb("java-onActivityResult"); // diag41
 			final ContentResolver resolver = getContentResolver();
 			final Uri uri = intent.getData();
+			if(uri == null) // diag41: treat as cancel, never dereference
+			{
+				pickerBreadcrumb("java-uri-null");
+				if(activityResultNativeUserData != 0)
+					uriPickCancelled(activityResultNativeUserData);
+				activityResultNativeUserData = 0;
+				clearPendingPicker(); // diag44
+				return;
+			}
 			// Take only the flags actually granted; asking for write
 			// when only read was granted throws SecurityException and
 			// would lose the selection entirely.
@@ -372,19 +525,30 @@ public final class BaseActivity extends NativeActivity implements AudioManager.O
 			{
 				Log.i(logTag, "takePersistableUriPermission exception:" + e.toString());
 			}
-			final String displayName = ContentResolverUtils.uriDisplayName(resolver, uri);
-			uriPicked(activityResultNativeUserData, uri.toString(), displayName);
+			pickerBreadcrumb("java-takePersistable-done"); // diag41
+			String displayName = ContentResolverUtils.uriDisplayName(resolver, uri);
+			if(displayName == null) displayName = ""; // diag43
+			pickerBreadcrumb("java-displayName-done"); // diag41
+			if(activityResultNativeUserData != 0)
+			{
+				clearPendingPicker(); // diag44
+				uriPicked(activityResultNativeUserData, uri.toString(), displayName);
+			}
+			else if(pendingPickerKind().equals("document")) // diag44: process was killed in the picker
+				stashRecoveredPickerResult(uri.toString(), displayName);
 			activityResultNativeUserData = 0;
 		}
-		else if((requestCode == REQUEST_OPEN_DOCUMENT_TREE || requestCode == REQUEST_OPEN_DOCUMENT) &&
-			activityResultNativeUserData != 0)
+		else if(requestCode == REQUEST_OPEN_DOCUMENT_TREE || requestCode == REQUEST_OPEN_DOCUMENT)
 		{
 			// Picker was cancelled (or returned no data): notify native
 			// code so pending folder-selection state is cleared. Without
 			// this, native code cannot tell a cancel from a selection
 			// that has not been delivered yet.
-			uriPickCancelled(activityResultNativeUserData);
+			pickerBreadcrumb("java-picker-cancelled"); // diag43: terminal stage
+			if(activityResultNativeUserData != 0)
+				uriPickCancelled(activityResultNativeUserData);
 			activityResultNativeUserData = 0;
+			clearPendingPicker(); // diag44
 		}
 	}
 	
@@ -450,15 +614,49 @@ public final class BaseActivity extends NativeActivity implements AudioManager.O
 	
 	@Override protected void onNewIntent(Intent intent)
 	{
+		pickerBreadcrumb("java-onNewIntent"); // diag45
 		setIntent(intent);
 	}
 	
 	@Override protected void onCreate(Bundle savedInstanceState)
 	{
+		// diag45: super.onCreate loads libmain.so and runs native
+		// init (ANativeActivity_onCreate), so bracket it
+		pickerBreadcrumb("java-activity-onCreate-entry saved="
+			+ (savedInstanceState != null ? 1 : 0));
+		// diag43: record uncaught Java exceptions in the breadcrumb
+		// log before the process dies (native crashes / LMK kills
+		// cannot be caught this way)
+		final Thread.UncaughtExceptionHandler prevHandler =
+			Thread.getDefaultUncaughtExceptionHandler();
+		Thread.setDefaultUncaughtExceptionHandler(
+			new Thread.UncaughtExceptionHandler()
+		{
+			@Override public void uncaughtException(Thread thread, Throwable ex)
+			{
+			try
+			{
+				String msg = ex.getClass().getName() + ": " + ex.getMessage();
+				msg = msg.replace('\n', ' ');
+				if(msg.length() > 200)
+					msg = msg.substring(0, 200);
+				pickerBreadcrumb("java-uncaught " + msg);
+			}
+			catch(Exception e) {}
+			if(prevHandler != null)
+				prevHandler.uncaughtException(thread, ex);
+			else
+			{
+				android.os.Process.killProcess(android.os.Process.myPid());
+				System.exit(10);
+			}
+			}
+		});
 		defaultDpy = getWindowManager().getDefaultDisplay();
 		Window win = getWindow();
 		win.addFlags(WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN | WindowManager.LayoutParams.FLAG_LAYOUT_INSET_DECOR);
 		super.onCreate(savedInstanceState);
+		pickerBreadcrumb("java-activity-onCreate-super-done"); // diag45
 		win.setBackgroundDrawable(null);
 		win.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_UNSPECIFIED | WindowManager.LayoutParams.SOFT_INPUT_ADJUST_PAN);
 		if(android.os.Build.VERSION.SDK_INT >= 11)
@@ -474,16 +672,39 @@ public final class BaseActivity extends NativeActivity implements AudioManager.O
 			// Disable ARR to restore usage of ANativeWindow_setFrameRate() API
 			win.setFrameRatePowerSavingsBalanced(false);
 		}
+		pickerLifecycleBreadcrumb("java-activity-onCreate-done"); // diag45
 	}
 	
+	@Override protected void onStart()
+	{
+		pickerLifecycleBreadcrumb("java-activity-onStart-entry"); // diag45
+		super.onStart();
+		pickerLifecycleBreadcrumb("java-activity-onStart-done"); // diag45
+	}
+
 	@Override protected void onResume()
 	{
+		pickerLifecycleBreadcrumb("java-activity-onResume-entry"); // diag45
 		removeNotification();
 		super.onResume();
+		pickerLifecycleBreadcrumb("java-activity-onResume-done"); // diag45
+	}
+
+	@Override protected void onPause()
+	{
+		pickerLifecycleBreadcrumb("java-activity-onPause"); // diag45
+		super.onPause();
+	}
+
+	@Override protected void onStop()
+	{
+		pickerLifecycleBreadcrumb("java-activity-onStop"); // diag45
+		super.onStop();
 	}
 	
 	@Override protected void onDestroy()
 	{
+		pickerLifecycleBreadcrumb("java-activity-onDestroy"); // diag45
 		//Log.i(logTag, "onDestroy");
 		removeNotification();
 		super.onDestroy();
@@ -604,6 +825,118 @@ public final class BaseActivity extends NativeActivity implements AudioManager.O
 		Bitmap bitmap = BitmapFactory.decodeStream(in);
 		return bitmap;
 	}
+
+	// Decode an image picked through the Storage Access Framework.
+	// Going through ContentResolver.openInputStream() is the most
+	// tolerant route: it works for providers that only serve a
+	// stream (cloud/photo providers, pipes with no seekable fd or
+	// reported size), and BitmapFactory handles PNG/JPEG/WebP/GIF
+	// (first frame)/HEIF/AVIF as far as the device codecs allow.
+	// The result is down-sampled so the longer side stays around
+	// 512-1024px and forced to a config native code can lock.
+	Bitmap bitmapDecodeUri(String uriStr)
+	{
+		try
+		{
+			final Uri uri = Uri.parse(uriStr);
+			final ContentResolver resolver = getContentResolver();
+			BitmapFactory.Options opts = new BitmapFactory.Options();
+			opts.inJustDecodeBounds = true;
+			try(InputStream in = resolver.openInputStream(uri))
+			{
+				if(in == null)
+					return null;
+				BitmapFactory.decodeStream(in, null, opts);
+			}
+			if(opts.outWidth <= 0 || opts.outHeight <= 0)
+			{
+				Log.i(logTag, "bitmapDecodeUri: no bounds for " + uriStr);
+				return null;
+			}
+			int sample = 1;
+			while(Math.max(opts.outWidth, opts.outHeight) / (sample * 2) >= 512)
+				sample *= 2;
+			opts.inJustDecodeBounds = false;
+			opts.inSampleSize = sample;
+			opts.inPreferredConfig = Bitmap.Config.ARGB_8888;
+			Bitmap bitmap;
+			try(InputStream in = resolver.openInputStream(uri))
+			{
+				if(in == null)
+					return null;
+				bitmap = BitmapFactory.decodeStream(in, null, opts);
+			}
+			if(bitmap == null)
+			{
+				Log.i(logTag, "bitmapDecodeUri: decode failed for " + uriStr);
+				return null;
+			}
+			// Wide-gamut/HDR images can come back as RGBA_F16 or
+			// HARDWARE bitmaps, which native pixel locking and the
+			// pixmap format mapping don't handle; normalize here.
+			if(bitmap.getConfig() != Bitmap.Config.ARGB_8888 &&
+				bitmap.getConfig() != Bitmap.Config.RGB_565)
+			{
+				Bitmap converted = bitmap.copy(Bitmap.Config.ARGB_8888, false);
+				bitmap.recycle();
+				if(converted == null)
+					return null;
+				bitmap = converted;
+			}
+			// Apply EXIF orientation (camera photos picked as covers)
+			if(Build.VERSION.SDK_INT >= 24)
+			{
+				int orientation = ExifInterface.ORIENTATION_NORMAL;
+				try(InputStream in = resolver.openInputStream(uri))
+				{
+					if(in != null)
+					{
+						ExifInterface exif = new ExifInterface(in);
+						orientation = exif.getAttributeInt(
+							ExifInterface.TAG_ORIENTATION,
+							ExifInterface.ORIENTATION_NORMAL);
+					}
+				}
+				catch(Exception ignored) {}
+				Matrix matrix = new Matrix();
+				switch(orientation)
+				{
+					case ExifInterface.ORIENTATION_FLIP_HORIZONTAL:
+						matrix.postScale(-1, 1); break;
+					case ExifInterface.ORIENTATION_ROTATE_180:
+						matrix.postRotate(180); break;
+					case ExifInterface.ORIENTATION_FLIP_VERTICAL:
+						matrix.postScale(1, -1); break;
+					case ExifInterface.ORIENTATION_TRANSPOSE:
+						matrix.postRotate(90); matrix.postScale(-1, 1); break;
+					case ExifInterface.ORIENTATION_ROTATE_90:
+						matrix.postRotate(90); break;
+					case ExifInterface.ORIENTATION_TRANSVERSE:
+						matrix.postRotate(270); matrix.postScale(-1, 1); break;
+					case ExifInterface.ORIENTATION_ROTATE_270:
+						matrix.postRotate(270); break;
+					default:
+						break;
+				}
+				if(!matrix.isIdentity())
+				{
+					Bitmap rotated = Bitmap.createBitmap(bitmap, 0, 0,
+						bitmap.getWidth(), bitmap.getHeight(), matrix, true);
+					if(rotated != bitmap)
+					{
+						bitmap.recycle();
+						bitmap = rotated;
+					}
+				}
+			}
+			return bitmap;
+		}
+		catch(Exception e)
+		{
+			Log.i(logTag, "bitmapDecodeUri exception:" + e.toString());
+			return null;
+		}
+	}
 	
 	String libDir()
 	{
@@ -671,10 +1004,13 @@ public final class BaseActivity extends NativeActivity implements AudioManager.O
 		if(android.os.Build.VERSION.SDK_INT < 21)
 			return false;
 		activityResultNativeUserData = nativeUserData;
+		setPendingPicker("tree", ""); // diag44
 		Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+		intent.putExtra(Intent.EXTRA_LOCAL_ONLY, true); // diag44: no cloud providers
 		try
 		{
 			startActivityForResult(intent, REQUEST_OPEN_DOCUMENT_TREE);
+			startPickerHeartbeat(); // diag43
 		}
 		catch(Exception e)
 		{
@@ -683,17 +1019,51 @@ public final class BaseActivity extends NativeActivity implements AudioManager.O
 		return true;
 	}
 
-	boolean openDocument(long nativeUserData)
+	boolean openDocument(long nativeUserData, String purpose)
+	{
+		// diag47: subdivide picker-launch; diag46 log died after
+		// picker-launch+heartbeat with no onPause/onStop recorded
+		pickerBreadcrumb("java-openDocument-entry");
+		if(android.os.Build.VERSION.SDK_INT < 19)
+			return false;
+		activityResultNativeUserData = nativeUserData;
+		setPendingPicker("document", purpose); // diag44
+		pickerBreadcrumb("java-openDocument-pending-set");
+		Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+		intent.addCategory(Intent.CATEGORY_OPENABLE);
+		intent.setType("application/*");
+		intent.putExtra(Intent.EXTRA_LOCAL_ONLY, true); // diag44: no cloud providers
+		pickerBreadcrumb("java-openDocument-intent-built");
+		try
+		{
+			pickerBreadcrumb("java-startActivityForResult-entry");
+			startActivityForResult(intent, REQUEST_OPEN_DOCUMENT);
+			pickerBreadcrumb("java-startActivityForResult-done");
+			startPickerHeartbeat(); // diag43
+			pickerBreadcrumb("java-heartbeat-started");
+		}
+		catch(Exception e)
+		{
+			pickerBreadcrumb("java-openDocument-exception " + e.getClass().getName());
+			return false;
+		}
+		return true;
+	}
+
+	boolean openImageDocument(long nativeUserData)
 	{
 		if(android.os.Build.VERSION.SDK_INT < 19)
 			return false;
 		activityResultNativeUserData = nativeUserData;
+		setPendingPicker("document", ""); // diag44
 		Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
 		intent.addCategory(Intent.CATEGORY_OPENABLE);
-		intent.setType("application/*");
+		intent.setType("image/*");
+		intent.putExtra(Intent.EXTRA_LOCAL_ONLY, true); // diag44
 		try
 		{
 			startActivityForResult(intent, REQUEST_OPEN_DOCUMENT);
+			startPickerHeartbeat(); // diag43
 		}
 		catch(Exception e)
 		{
@@ -707,12 +1077,14 @@ public final class BaseActivity extends NativeActivity implements AudioManager.O
 		if(android.os.Build.VERSION.SDK_INT < 19)
 			return false;
 		activityResultNativeUserData = nativeUserData;
+		setPendingPicker("document", ""); // diag44
 		Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
 		intent.addCategory(Intent.CATEGORY_OPENABLE);
 		intent.setType("application/octet-stream");
 		try
 		{
 			startActivityForResult(intent, REQUEST_OPEN_DOCUMENT);
+			startPickerHeartbeat(); // diag43
 		}
 		catch(Exception e)
 		{

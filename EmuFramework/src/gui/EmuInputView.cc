@@ -70,6 +70,11 @@ void EmuInputView::clearAltSpeedMode()
 	speedToggleActive = false;
 	if(vController)
 		vController->updateAltSpeedModeInput({}, false);
+	// The run speed itself must also return to normal: clearing only
+	// the latch/icon left frameRateMultiplier at the alt speed, so the
+	// next content (or the same one after background/focus loss) ran
+	// fast-forwarded with a grey FF button.
+	app().setRunSpeed(1.);
 }
 
 bool EmuInputView::toggleAltSpeedMode(AltSpeedMode mode)

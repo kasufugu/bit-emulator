@@ -39,6 +39,7 @@
 //       end of hblank instead of the beginning.
 
 #include "ss.h"
+#include "perfdiag6.h" // PERFDIAG diag6 (diagnostic-only)
 #include <mednafen/mednafen.h>
 #include <mednafen/FileStream.h>
 #include "scu.h"
@@ -839,6 +840,7 @@ static INLINE void DoDrawing(void)
 
 sscpu_timestamp_t Update(sscpu_timestamp_t timestamp)
 {
+ PerfDiag6::Scope perfDiag6Scope(PerfDiag6::B_VDP1); // PERFDIAG diag6
  if(MDFN_UNLIKELY(timestamp < lastts))
  {
   // Don't else { } normal execution, since this bug condition miiight occur in the call from SetHBVB(),
@@ -873,6 +875,11 @@ sscpu_timestamp_t Update(sscpu_timestamp_t timestamp)
 
 static void StartDrawing(void)
 {
+ // PERFDIAG diag16: manual (PTMR) and auto (FB swap) draw starts both
+ // land here; first advance the lagging SH-2 to the other CPU's
+ // timestamp so drawing cannot read command/character data the other
+ // CPU is still writing in guest time.
+ DiagSH2DynarecCatchUpOther(); // PERFDIAG diag16
  if(DrawingActive)
  {
   SS_DBGTI(SS_DBG_WARNING | SS_DBG_VDP1, "[VDP1] Drawing interrupted by new drawing start request.");
@@ -1242,6 +1249,20 @@ MDFN_FASTCALL void Write8_DB(uint32 A, uint16 DB)
 {
  A &= 0x1FFFFF;
 
+ if(A < 0x100000) // diag52: VRAM+FB write stream (registers excluded)
+ {
+  unsigned h52 = Diag52Vdp1Hash;
+  h52 = (h52 ^ A) * 16777619U;
+  h52 = (h52 ^ (unsigned)((DB >> (((A & 1) ^ 1) << 3)) & 0xFF)) * 16777619U;
+  Diag52Vdp1Hash = h52;
+  Diag52Vdp1Writes++;
+  Diag52Vdp1Bytes += 1;
+  { unsigned h53 = Diag53CumVdp1Hash; // diag53 cumulative twin
+    h53 = (h53 ^ A) * 16777619U;
+    h53 = (h53 ^ (unsigned)((DB >> (((A & 1) ^ 1) << 3)) & 0xFF)) * 16777619U;
+    Diag53CumVdp1Hash = h53; Diag53CumVdp1Writes++; Diag53CumVdp1Bytes += 1; }
+ }
+
  if(A < 0x80000)
  {
   VRAMUsageWrite(A >> 1);
@@ -1270,6 +1291,20 @@ MDFN_FASTCALL void Write8_DB(uint32 A, uint16 DB)
 MDFN_FASTCALL void Write16_DB(uint32 A, uint16 DB)
 {
  A &= 0x1FFFFE;
+
+ if(A < 0x100000) // diag52: VRAM+FB write stream (registers excluded)
+ {
+  unsigned h52 = Diag52Vdp1Hash;
+  h52 = (h52 ^ A) * 16777619U;
+  h52 = (h52 ^ (unsigned)DB) * 16777619U;
+  Diag52Vdp1Hash = h52;
+  Diag52Vdp1Writes++;
+  Diag52Vdp1Bytes += 2;
+  { unsigned h53 = Diag53CumVdp1Hash; // diag53 cumulative twin
+    h53 = (h53 ^ A) * 16777619U;
+    h53 = (h53 ^ (unsigned)DB) * 16777619U;
+    Diag53CumVdp1Hash = h53; Diag53CumVdp1Writes++; Diag53CumVdp1Bytes += 2; }
+ }
 
  if(A < 0x80000)
  {

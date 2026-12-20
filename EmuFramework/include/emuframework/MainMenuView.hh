@@ -42,14 +42,16 @@ public:
 	void loadStandardItems();
 	virtual void reloadItems();
 
-	static constexpr int STANDARD_ITEMS = 15;
+	static constexpr int STANDARD_ITEMS = 16;
 	static constexpr int MAX_SYSTEM_ITEMS = 5;
 
 protected:
 	TextMenuItem loadGame;
+	TextMenuItem library;
 	TextMenuItem systemActions;
 	TextMenuItem recentGames;
 	TextMenuItem bundledGames;
+	TextMenuItem backup;
 	TextMenuItem options;
 	TextMenuItem onScreenInputManager;
 	TextMenuItem inputManager;

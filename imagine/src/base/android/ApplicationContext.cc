@@ -506,9 +506,30 @@ bool ApplicationContext::showSystemPathPicker()
 
 bool ApplicationContext::hasSystemDocumentPicker() const { return androidSDK() >= 19; }
 
-bool ApplicationContext::showSystemDocumentPicker()
+bool ApplicationContext::showSystemDocumentPicker(const char *purpose)
 {
-	return application().openDocumentIntent(mainThreadJniEnv(), act, baseActivityObject());
+	return application().openDocumentIntent(mainThreadJniEnv(), act, baseActivityObject(), purpose);
+}
+
+std::string ApplicationContext::takeRecoveredPickerResult()
+{
+	// diag44: see BaseActivity.takeRecoveredPickerResult
+	auto env = mainThreadJniEnv();
+	auto baseActivity = baseActivityObject();
+	JNI::InstMethod<jstring()> jTake{env, baseActivity, "takeRecoveredPickerResult", "()Ljava/lang/String;"};
+	jstring result = jTake(env, baseActivity);
+	if(!result)
+		return {};
+	const char *chars = env->GetStringUTFChars(result, nullptr);
+	std::string str{chars ? chars : ""};
+	if(chars)
+		env->ReleaseStringUTFChars(result, chars);
+	return str;
+}
+
+bool ApplicationContext::showSystemImagePicker()
+{
+	return application().openImageDocumentIntent(mainThreadJniEnv(), act, baseActivityObject());
 }
 
 bool ApplicationContext::showSystemCreateDocumentPicker()

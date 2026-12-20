@@ -149,6 +149,47 @@ void FilePicker::selectDirectory(ViewAttachParams attach,
 	app.pushAndShowModalView(std::move(picker), e);
 }
 
+void FilePicker::selectSingleFile(ViewAttachParams attach, const Input::Event &e,
+	NameFilterFunc filter, bool includeArchives, std::string_view initialDir,
+	std::function<bool(CStringView, std::string_view)> onSelect)
+{
+	auto &app = EmuApp::get(attach.appContext());
+	auto validatedOnSelect =
+		[&app, filter, includeArchives, onSelect](CStringView path, std::string_view displayName)
+		{
+			if(filter && !filter(displayName) &&
+				!(includeArchives && EmuApp::hasArchiveExtension(displayName)))
+			{
+				app.postErrorMessage("File doesn't have a valid extension");
+				return false;
+			}
+			return onSelect(path, displayName);
+		};
+	if(app.showSystemDocumentPicker(
+		[validatedOnSelect](CStringView path, std::string_view displayName)
+		{
+			validatedOnSelect(path, displayName);
+		}))
+		return;
+	// No system document picker: fall back to the in-app browser.
+	auto picker = std::make_unique<FilePicker>(attach, app, FSPicker::Mode::FILE,
+		filter, e, includeArchives);
+	if(initialDir.size())
+		picker->setPath(initialDir, e);
+	picker->fileSelectCallback = validatedOnSelect;
+	picker->setOnSelectPath(
+		[](FSPicker &picker, CStringView path, std::string_view displayName, const Input::Event&)
+		{
+			auto &filePicker = static_cast<FilePicker&>(picker);
+			auto callback = std::move(filePicker.fileSelectCallback);
+			if(!callback(path, displayName))
+				return;
+			picker.popTo();
+			picker.dismiss();
+		});
+	app.pushAndShowModalView(std::move(picker), e);
+}
+
 bool FilePicker::showingFileTable() const
 {
 	return &controller.top() == fileTablePtr;
@@ -188,7 +229,9 @@ void FilePicker::loadVisibleThumbnails()
 		// missing/invalid thumbnails cache as empty textures so unplayed
 		// ROMs aren't stat'ed again on every scroll
 		thumbCache.emplace(entry.path, ThumbCacheEntry{
-			loadStateThumbnail(renderer(), appContext(), contentThumbnailPath(entry.path))});
+			loadContentThumbnail(renderer(), appContext(),
+				system().shortSystemName(),
+				system().contentDisplayNameForPath(entry.path), entry.path)});
 		thumbCacheOrder.push_back(entry.path);
 		while(thumbCache.size() > maxCachedThumbs)
 		{

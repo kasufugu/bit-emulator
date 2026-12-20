@@ -18,6 +18,7 @@
 #include <emuframework/FilePicker.hh>
 #include <emuframework/BundledGamesView.hh>
 #include <emuframework/CreditsView.hh>
+#include <emuframework/FilePathOptionView.hh>
 #include "FrameTimingView.hh"
 #include "RecentContentView.hh"
 #include "InputManagerView.hh"
@@ -76,6 +77,15 @@ MainMenuView::MainMenuView(ViewAttachParams attach, bool customMenu):
 			pushAndShow(FilePicker::forLoading(attachParams(), e), e, false);
 		}
 	},
+	library
+	{
+		"Library", attach,
+		[this](const Input::Event &e)
+		{
+			pushAndShow(makeView<RecentContentView>(app().recentContent,
+				RecentContentView::Mode::Library), e);
+		}
+	},
 	systemActions
 	{
 		"System Actions", attach,
@@ -103,6 +113,14 @@ MainMenuView::MainMenuView(ViewAttachParams attach, bool customMenu):
 		[this](const Input::Event &e)
 		{
 			pushAndShow(makeView<BundledGamesView>(), e);
+		}
+	},
+	backup
+	{
+		"Backup", attach,
+		[this](const Input::Event &e)
+		{
+			pushAndShow(makeView<BackupOptionView>(), e);
 		}
 	},
 	options
@@ -316,8 +334,9 @@ void MainMenuView::onShow()
 
 void MainMenuView::loadFileBrowserItems()
 {
-	item.emplace_back(&loadGame);
+	item.emplace_back(&library);
 	item.emplace_back(&recentGames);
+	item.emplace_back(&loadGame);
 	if(AppMeta::hasBundledGames() && app().showsBundledGames)
 	{
 		item.emplace_back(&bundledGames);
@@ -326,9 +345,16 @@ void MainMenuView::loadFileBrowserItems()
 
 void MainMenuView::loadStandardItems()
 {
+	// Backup sits on the home menu just above Options (Library ->
+	// Recent Content -> Open Content -> ... -> Key/Gamepad Input
+	// Setup -> Backup -> Options) and stays visible at every Menu
+	// Detail level, including Simple: with saves in the app
+	// folder by default, backing them up to a folder of choice
+	// is a core action, not a rarely used option.
 	item.emplace_back(&systemActions);
 	item.emplace_back(&onScreenInputManager);
 	item.emplace_back(&inputManager);
+	item.emplace_back(&backup);
 	item.emplace_back(&options);
 	if(used(scanWiimotes) && app().showsBluetoothScan)
 	{

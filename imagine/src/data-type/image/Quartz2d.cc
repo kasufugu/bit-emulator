@@ -119,4 +119,9 @@ PixmapImage PixmapReader::loadAsset(const char *name, PixmapReaderParams, const 
 	return PixmapImage(FS::pathString(appContext().assetPath(appName), name));
 }
 
+PixmapImage PixmapReader::loadUri(const char *, PixmapReaderParams) const
+{
+	return {}; // no URI decoder on this platform; caller falls back to load(IO)
+}
+
 }

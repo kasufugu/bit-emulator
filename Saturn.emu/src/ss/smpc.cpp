@@ -28,6 +28,7 @@
 */
 
 #include "ss.h"
+#include "perfdiag6.h" // PERFDIAG diag6 (diagnostic-only)
 #include <mednafen/mednafen.h>
 #include <mednafen/general.h>
 #include <mednafen/Stream.h>
@@ -1081,6 +1082,7 @@ static void RTC_IncTime(void)
 enum : int { SubPhaseBias = __COUNTER__ + 1 };
 sscpu_timestamp_t SMPC_Update(sscpu_timestamp_t timestamp)
 {
+ PerfDiag6::Scope perfDiag6Scope(PerfDiag6::B_SMPC); // PERFDIAG diag6
  int64 clocks;
 
  if(MDFN_UNLIKELY(timestamp < lastts))

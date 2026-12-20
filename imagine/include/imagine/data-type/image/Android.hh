@@ -53,6 +53,7 @@ protected:
 	JNI::UniqueGlobalRef jBitmapFactory{};
 	JNI::ClassMethod<jobject(jstring)> jDecodeFile{};
 	JNI::InstMethod<jobject(jstring)> jDecodeAsset{};
+	JNI::InstMethod<jobject(jstring)> jDecodeUri{};
 	JNI::InstMethod<void()> jRecycleBitmap{};
 
 	constexpr Application &app() const { return *appPtr; }

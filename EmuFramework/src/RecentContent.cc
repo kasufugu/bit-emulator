@@ -49,9 +49,36 @@ void RecentContent::add(const EmuSystem &system)
 	add(system.contentLocation(), system.contentDisplayName());
 }
 
+bool RecentContent::remove(std::string_view path)
+{
+	auto oldSize = recentContentList.size();
+	std::erase_if(recentContentList, [path](const RecentContentInfo &e)
+	{
+		return e.path == path;
+	});
+	if(recentContentList.size() == oldSize)
+		return false;
+	log.info("removed {} from recent list, size:{}", path,
+		recentContentList.size());
+	return true;
+}
+
 void RecentContent::writeConfig(FileIO& io) const
 {
 	writeOptionValueIfNotDefault(io, CFGKEY_MAX_RECENT_CONTENT, maxRecentContent, defaultMaxRecentContent);
+	writeOptionValueIfNotDefault(io, CFGKEY_RECENT_GRID_COLUMNS, gridColumns, gridColumnsAuto);
+	writeOptionValueIfNotDefault(io, CFGKEY_RECENT_THUMBNAIL_SIZE, gridThumbnailSize, GridThumbnailSize::Medium);
+	writeOptionValueIfNotDefault(io, CFGKEY_RECENT_SHOW_NAMES, gridShowNames, true);
+	writeOptionValueIfNotDefault(io, CFGKEY_RECENT_SORT_ORDER, gridSortOrder, GridSortOrder::RecentlyPlayed);
+	writeOptionValueIfNotDefault(io, CFGKEY_LIBRARY_SORT_ORDER, libraryGridSortOrder, GridSortOrder::NameAZ);
+	writeOptionValueIfNotDefault(io, CFGKEY_LIBRARY_GRID_COLUMNS, libraryGridColumns, gridColumnsAuto);
+	writeOptionValueIfNotDefault(io, CFGKEY_LIBRARY_THUMBNAIL_SIZE, libraryGridThumbnailSize, GridThumbnailSize::Medium);
+	writeOptionValueIfNotDefault(io, CFGKEY_LIBRARY_SHOW_NAMES, libraryGridShowNames, true);
+	writeOptionValueIfNotDefault(io, CFGKEY_RECENT_VIEW_MODE, viewMode, ViewMode::List);
+	writeOptionValueIfNotDefault(io, CFGKEY_LIBRARY_VIEW_MODE, libraryViewMode, ViewMode::Grid);
+	writeOptionValueIfNotDefault(io, CFGKEY_LIBRARY_SHOW_COLLECTIONS, libraryShowCollections, true);
+	writeOptionValueIfNotDefault(io, CFGKEY_RECENT_NAME_SIZE, gridNameSize, NameSize::Normal);
+	writeOptionValueIfNotDefault(io, CFGKEY_LIBRARY_NAME_SIZE, libraryGridNameSize, NameSize::Normal);
 }
 
 void RecentContent::writeContent(FileIO& io) const
@@ -68,12 +95,83 @@ void RecentContent::writeContent(FileIO& io) const
 
 bool RecentContent::readConfig(MapIO& io, unsigned key)
 {
-	if(key == CFGKEY_MAX_RECENT_CONTENT)
+	switch(key)
 	{
-		readOptionValue(io, maxRecentContent);
-		return true;
+		case CFGKEY_MAX_RECENT_CONTENT:
+			readOptionValue(io, maxRecentContent);
+			return true;
+		case CFGKEY_RECENT_GRID_COLUMNS:
+			readOptionValue<uint8_t>(io, [this](uint8_t v)
+			{
+				gridColumns = (v >= 2 && v <= 6) ? v : gridColumnsAuto;
+			});
+			return true;
+		case CFGKEY_RECENT_THUMBNAIL_SIZE:
+			readOptionValue<uint8_t>(io, [this](uint8_t v)
+			{
+				gridThumbnailSize = v <= 2 ? GridThumbnailSize(v) : GridThumbnailSize::Medium;
+			});
+			return true;
+		case CFGKEY_RECENT_SHOW_NAMES:
+			readOptionValue(io, gridShowNames);
+			return true;
+		case CFGKEY_RECENT_SORT_ORDER:
+			readOptionValue<uint8_t>(io, [this](uint8_t v)
+			{
+				gridSortOrder = v <= 3 ? GridSortOrder(v) : GridSortOrder::RecentlyPlayed;
+			});
+			return true;
+		case CFGKEY_LIBRARY_SORT_ORDER:
+			readOptionValue<uint8_t>(io, [this](uint8_t v)
+			{
+				libraryGridSortOrder = v <= 3 ? GridSortOrder(v) : GridSortOrder::NameAZ;
+			});
+			return true;
+		case CFGKEY_LIBRARY_GRID_COLUMNS:
+			readOptionValue<uint8_t>(io, [this](uint8_t v)
+			{
+				libraryGridColumns = (v >= 2 && v <= 6) ? v : gridColumnsAuto;
+			});
+			return true;
+		case CFGKEY_LIBRARY_THUMBNAIL_SIZE:
+			readOptionValue<uint8_t>(io, [this](uint8_t v)
+			{
+				libraryGridThumbnailSize = v <= 2 ? GridThumbnailSize(v) : GridThumbnailSize::Medium;
+			});
+			return true;
+		case CFGKEY_LIBRARY_SHOW_NAMES:
+			readOptionValue(io, libraryGridShowNames);
+			return true;
+		case CFGKEY_RECENT_VIEW_MODE:
+			readOptionValue<uint8_t>(io, [this](uint8_t v)
+			{
+				viewMode = v <= 1 ? ViewMode(v) : ViewMode::List;
+			});
+			return true;
+		case CFGKEY_LIBRARY_VIEW_MODE:
+			readOptionValue<uint8_t>(io, [this](uint8_t v)
+			{
+				libraryViewMode = v <= 1 ? ViewMode(v) : ViewMode::Grid;
+			});
+			return true;
+		case CFGKEY_LIBRARY_SHOW_COLLECTIONS:
+			readOptionValue(io, libraryShowCollections);
+			return true;
+		case CFGKEY_RECENT_NAME_SIZE:
+			readOptionValue<uint8_t>(io, [this](uint8_t v)
+			{
+				gridNameSize = v <= 2 ? NameSize(v) : NameSize::Normal;
+			});
+			return true;
+		case CFGKEY_LIBRARY_NAME_SIZE:
+			readOptionValue<uint8_t>(io, [this](uint8_t v)
+			{
+				libraryGridNameSize = v <= 2 ? NameSize(v) : NameSize::Normal;
+			});
+			return true;
+		default:
+			return false;
 	}
-	return false;
 }
 
 bool RecentContent::readContent(MapIO& io, const EmuSystem& system)

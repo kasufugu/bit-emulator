@@ -16,6 +16,7 @@
 	along with EmuFramework.  If not, see <http://www.gnu.org/licenses/> */
 
 #include <emuframework/defs.hh>
+#include <emuframework/TextHeadingMenuItem.hh>
 #include <emuframework/EmuAppHelper.hh>
 #ifndef IG_USE_MODULE_IMAGINE
 #include <imagine/gui/TableView.hh>

@@ -9,6 +9,11 @@ namespace EmuEx
 using namespace IG;
 using MainAppHelper = EmuAppHelperBase<MainApp>;
 
+// Async Pacing: defined in EmuSystemTask.cc (internal names
+// keep their diag prefix; shared with Saturn.emu)
+void setDiagAsyncPacing(bool);
+void setDiagHybridPacing(bool);
+
 // aw-diag: menu cleanup. Diagnostic switches (RDP Sync,
 // Pacing, Present Direct/Readback, Threads, VI Overlay) are
 // folded away and their defaults are fixed in readConfig
@@ -21,6 +26,10 @@ using MainAppHelper = EmuAppHelperBase<MainApp>;
 // (ay: moved out of the in-game menu to keep it clean). RSP and Expansion Pak
 // stay in System options as escape hatches.
 
+// perf15: Console Options removed (user decision
+// 2026-12-19). The normal form is Async Pacing Hybrid
+// only; the VI-side cuts live under one Fast Mode
+// toggle in Video options below.
 class CustomSystemActionsView : public SystemActionsView, public MainAppHelper
 {
 public:
@@ -48,10 +57,12 @@ class CustomVideoOptionView : public VideoOptionView, public MainAppHelper
 		MenuId{system().rendererMode},
 		rendererItems,
 		{
-			.defaultItemOnSelect = [this](TextMenuItem &item, const Input::Event &)
+			.defaultItemOnSelect = [this](TextMenuItem &item, const Input::Event &e)
 			{
+				system().sessionOptionSet();
 				system().rendererMode = int(item.id.val);
 				system().useAngrylion = system().rendererMode == 0;
+				app().promptSystemReloadDueToSetOption(attachParams(), e);
 			}
 		}
 	};
@@ -77,14 +88,17 @@ class CustomVideoOptionView : public VideoOptionView, public MainAppHelper
 		MenuId{system().vkUpscaleMode},
 		resolutionItems,
 		{
-			.defaultItemOnSelect = [this](TextMenuItem &item, const Input::Event &) -> bool
+			.defaultItemOnSelect = [this](TextMenuItem &item, const Input::Event &e) -> bool
 			{
 				if(item.id.val != 0 && !isProPackage())
 				{
-					app().postMessage(4, false, "2x/4x resolution is available in BitN64 Pro");
+					showProFeatureDialog(app(), attachParams(), "2x/4x resolution");
 					return false;
 				}
+				system().sessionOptionSet();
 				system().vkUpscaleMode = int(item.id.val);
+				system().refreshFastModeDefault();
+				app().promptSystemReloadDueToSetOption(attachParams(), e);
 				return true;
 			}
 		}
@@ -106,15 +120,82 @@ class CustomVideoOptionView : public VideoOptionView, public MainAppHelper
 		MenuId{system().vkSsaaMode},
 		ssaaItems,
 		{
-			.defaultItemOnSelect = [this](TextMenuItem &item, const Input::Event &) -> bool
+			.defaultItemOnSelect = [this](TextMenuItem &item, const Input::Event &e) -> bool
 			{
 				if(item.id.val != 0 && !isProPackage())
 				{
-					app().postMessage(4, false, "SSAA is available in BitN64 Pro");
+					showProFeatureDialog(app(), attachParams(), "SSAA");
 					return false;
 				}
+				system().sessionOptionSet();
 				system().vkSsaaMode = int(item.id.val);
+				system().refreshFastModeDefault();
+				app().promptSystemReloadDueToSetOption(attachParams(), e);
 				return true;
+			}
+		}
+	};
+
+	// Async Pacing, Hybrid default (adopted 2026-12-19 after
+	// on-device A/B): Hybrid drops only the wait-for-present
+	// and keeps catch-up frames, so motion smooths out while
+	// audio tempo stays realtime; Full also forgives the
+	// lateness debt (smoothest, but audio can slow down in
+	// heavy paraLLEl-RDP scenes). Selecting applies
+	// immediately, no reload needed; non-default is
+	// persisted (key 321, see writeConfig).
+	TextMenuItem asyncPacingItems[3]
+	{
+		{"Off", attachParams(), {.id = 0}},
+		{"Hybrid (default)", attachParams(), {.id = 1}},
+		{"Full (smoothest)", attachParams(), {.id = 2}},
+	};
+
+	MultiChoiceMenuItem asyncPacingItem
+	{
+		"Async Pacing", attachParams(),
+		MenuId{system().asyncPacingMode},
+		asyncPacingItems,
+		{
+			.defaultItemOnSelect = [this](TextMenuItem &item, const Input::Event &)
+			{
+				system().asyncPacingMode = int(item.id.val);
+				setDiagAsyncPacing(system().asyncPacingMode == 2);
+				setDiagHybridPacing(system().asyncPacingMode == 1);
+			}
+		}
+	};
+
+	// Fast Mode (perf15): On enables VI filters off
+	// only, at every resolution (perf20; VI Skip
+	// flickers and stays off). Render Skip / Draw Cap
+	// were removed in perf21 (user decision
+	// 2026-12-19). perf23 makes it tri-state: Auto
+	// (default; filters off for Resolution 2x/4x and
+	// SSAA, normal at plain 1x), On (always filters
+	// off), Off (always normal). Existing explicit
+	// On/Off values are respected; unset means Auto.
+	// Async Pacing is a separate user setting and is
+	// not touched.
+	TextMenuItem fastModeItems[3]
+	{
+		{"Auto (2x/4x/SSAA)", attachParams(), {.id = 0}},
+		{"On (less accurate, reload)", attachParams(), {.id = 1}},
+		{"Off", attachParams(), {.id = 2}},
+	};
+
+	MultiChoiceMenuItem fastModeItem
+	{
+		"Fast Mode", attachParams(),
+		MenuId{system().fastModeSetting < 0 ? 0 : system().fastModeSetting == 1 ? 1 : 2},
+		fastModeItems,
+		{
+			.defaultItemOnSelect = [this](TextMenuItem &item, const Input::Event &e)
+			{
+				system().sessionOptionSet();
+				system().fastModeSetting = item.id.val == 0 ? -1 : item.id.val == 1 ? 1 : 0;
+				system().refreshFastModeDefault();
+				app().promptSystemReloadDueToSetOption(attachParams(), e);
 			}
 		}
 	};
@@ -128,6 +209,8 @@ public:
 		item.emplace_back(&parallelHeading);
 		item.emplace_back(&resolution);
 		item.emplace_back(&ssaa);
+		item.emplace_back(&asyncPacingItem);
+		item.emplace_back(&fastModeItem);
 	}
 };
 
@@ -148,9 +231,11 @@ class CustomSystemOptionView : public SystemOptionView, public MainAppHelper
 		MenuId{system().rspMode},
 		rspItems,
 		{
-			.defaultItemOnSelect = [this](TextMenuItem &item, const Input::Event &)
+			.defaultItemOnSelect = [this](TextMenuItem &item, const Input::Event &e)
 			{
+				system().sessionOptionSet();
 				system().rspMode = int(item.id.val);
+				app().promptSystemReloadDueToSetOption(attachParams(), e);
 			}
 		}
 	};
@@ -168,9 +253,11 @@ class CustomSystemOptionView : public SystemOptionView, public MainAppHelper
 		MenuId{system().cpuMode},
 		cpuItems,
 		{
-			.defaultItemOnSelect = [this](TextMenuItem &item, const Input::Event &)
+			.defaultItemOnSelect = [this](TextMenuItem &item, const Input::Event &e)
 			{
+				system().sessionOptionSet();
 				system().cpuMode = int(item.id.val);
+				app().promptSystemReloadDueToSetOption(attachParams(), e);
 			}
 		}
 	};
@@ -187,9 +274,11 @@ class CustomSystemOptionView : public SystemOptionView, public MainAppHelper
 		MenuId{system().disableExtraMem ? 1 : 0},
 		extraMemItems,
 		{
-			.defaultItemOnSelect = [this](TextMenuItem &item, const Input::Event &)
+			.defaultItemOnSelect = [this](TextMenuItem &item, const Input::Event &e)
 			{
+				system().sessionOptionSet();
 				system().disableExtraMem = item.id.val == 1;
+				app().promptSystemReloadDueToSetOption(attachParams(), e);
 			}
 		}
 	};

@@ -34,10 +34,12 @@ module;
 #include <emuframework/DataPathSelectView.hh>
 #include <emuframework/GUIOptionView.hh>
 #include <emuframework/FilePicker.hh>
+#include <emuframework/PromoDialogs.hh>
 #include <emuframework/BundledGamesView.hh>
 #include <emuframework/CreditsView.hh>
 #include <emuframework/StateSlotView.hh>
 #include <emuframework/TouchConfigView.hh>
+#include <emuframework/TextHeadingMenuItem.hh>
 #include <emuframework/viewUtils.hh>
 #include <emuframework/OutSizeTracker.hh>
 #include <emuframework/keyRemappingUtils.hh>
@@ -73,6 +75,7 @@ export namespace EmuEx
 	using EmuEx::writeSizedData;
 	using EmuEx::sizedDataBytes;
 	using EmuEx::optionSavePathDefaultToken;
+	using EmuEx::optionSavePathContentToken;
 	using EmuEx::optionUserPathContentToken;
 	using EmuEx::isValidWithMax;
 	using EmuEx::isValidWithMinMax;
@@ -134,7 +137,10 @@ export namespace EmuEx
 	using EmuEx::SystemOptionView;
 	using EmuEx::FilePathOptionView;
 	using EmuEx::GUIOptionView;
+	using EmuEx::TextHeadingMenuItem;
 	using EmuEx::FilePicker;
+	using EmuEx::showProFeatureDialog;
+	using EmuEx::onContentClosedForReviewPrompt;
 	using EmuEx::DataFileSelectView;
 	using EmuEx::DataFolderSelectView;
 	using EmuEx::pushAndShowNewCollectTextInputView;

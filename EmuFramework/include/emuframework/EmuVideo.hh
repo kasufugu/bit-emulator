@@ -66,7 +66,7 @@ public:
 	// Capture the next finished frame as a save-state thumbnail sidecar.
 	// Shares the screenshotNextFrame branch so the per-frame cost is unchanged.
 	void captureStateThumbnail(FS::PathString path);
-	// Same, for the game-list thumbnail next to the ROM file. Kept separate
+	// Same, for the game-list thumbnail in the app folder. Kept separate
 	// from the state thumbnail path so a pending capture of one kind never
 	// overwrites the other.
 	void captureContentThumbnail(FS::PathString path);

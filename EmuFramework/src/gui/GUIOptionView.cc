@@ -190,7 +190,7 @@ GUIOptionView::GUIOptionView(ViewAttachParams attach, bool customMenu):
 	menuDetailItem
 	{
 		{"Simple - Hide rarely used items", attach, MenuItem::Config{.id = MenuDetail::Simple}},
-		{"Normal - Show all menus", attach, MenuItem::Config{.id = MenuDetail::Normal}},
+		{"Normal - Show most options", attach, MenuItem::Config{.id = MenuDetail::Normal}},
 		{"Advanced - Show technical options too", attach, MenuItem::Config{.id = MenuDetail::Advanced}}
 	},
 	menuDetail

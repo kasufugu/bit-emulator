@@ -55,6 +55,10 @@ void EmuApp::applyFontSize(Window &win)
 	log.info("setting up font with pixel height:{}", settings.pixelHeight());
 	viewManager.defaultFace.setFontSettings(renderer, settings);
 	viewManager.defaultBoldFace.setFontSettings(renderer, settings);
+	nameSmallFace.setFontSettings(renderer,
+		Data::FontSettings{settings.pixelHeight() * 4 / 5});
+	nameLargeFace.setFontSettings(renderer,
+		Data::FontSettings{settings.pixelHeight() * 5 / 4});
 }
 
 Data::FontSettings EmuApp::fontSettings(Window &win) const

@@ -179,8 +179,20 @@ public:
 	bool hasSystemPathPicker() const;
 	bool showSystemPathPicker();
 	bool hasSystemDocumentPicker() const;
-	bool showSystemDocumentPicker();
+	// purpose tags the pending picker so a result delivered after
+	// the process was killed in the picker can be recovered
+	// (diag44); empty = no recovery
+	bool showSystemDocumentPicker(const char *purpose = "");
+	// diag44: "purpose\nuri\nname" stashed by the Java side when
+	// a picker result arrived after process death, empty if none;
+	// reading clears the stash
+	std::string takeRecoveredPickerResult();
+	bool showSystemImagePicker();
 	bool showSystemCreateDocumentPicker();
+	// diag41: append one flushed line to picker-breadcrumb.log in
+	// supportPath so a process kill around the system picker leaves
+	// the last completed stage on disk
+	void pickerBreadcrumb(const char *stage) const;
 	FileIO openFileUri(CStringView uri, OpenFlags oFlags = {}) const;
 	UniqueFileDescriptor openFileUriFd(CStringView uri, OpenFlags oFlags = {}) const;
 	bool fileUriExists(CStringView uri) const;

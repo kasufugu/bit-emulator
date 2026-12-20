@@ -15,6 +15,7 @@
 
 #include <emuframework/EmuSystem.hh>
 #include <emuframework/EmuApp.hh>
+#include <emuframework/BackupFolder.hh>
 import pathUtils;
 import imagine;
 
@@ -116,20 +117,21 @@ void EmuSystem::updateContentSaveDirectory()
 {
 	if(contentName_.empty())
 		return;
-	if(userSaveDirectory_.size())
+	if(userSaveDirectory_ == optionSavePathContentToken)
 	{
-		if(userSaveDirectory_ == optionSavePathDefaultToken)
-			contentSaveDirectory_ = fallbackSaveDirectory(true);
-		else
-			contentSaveDirectory_ = userSaveDirectory_;
+		// explicit Same As Content: saves next to the ROM
+		contentSaveDirectory_ = contentDirectory_.size() ?
+			contentDirectory_ : fallbackSaveDirectory(true);
+	}
+	else if(userSaveDirectory_.empty() ||
+		userSaveDirectory_ == optionSavePathDefaultToken)
+	{
+		// default: the app folder, same for every launch route
+		// (Library / Recent / Open Content)
+		contentSaveDirectory_ = fallbackSaveDirectory(true);
 	}
 	else
-	{
-		if(contentDirectory_.size())
-			contentSaveDirectory_ = contentDirectory_;
-		else
-			contentSaveDirectory_ = fallbackSaveDirectory(true);
-	}
+		contentSaveDirectory_ = userSaveDirectory_;
 	log.info("updated content save path:{}", contentSaveDirectory_);
 }
 
@@ -349,6 +351,31 @@ void EmuSystem::closeAndSetupNew(CStringView path, std::string_view displayName)
 	else
 		setupContentUriPaths(path, displayName);
 	log.info("set content name:{} location:{}", contentName_, contentLocation_);
+	// Startup save adoption, before the core reads anything, so
+	// the two locations never grow independently. Source copies
+	// are kept as leftovers, but the destination file always
+	// wins while it exists. Default/App Folder: existing saves
+	// next to the ROM (from before the app-folder default) are
+	// adopted into the app folder; files already in the app
+	// folder win and are never overwritten by the older
+	// ROM-folder copy. Explicit Same As Content: saves restored
+	// into the app folder (Restore before this game was in the
+	// Library) are adopted next to the ROM instead. A
+	// user-picked saves folder is left alone.
+	if(contentDirectory_.size())
+	{
+		if(userSaveDirectory_ == optionSavePathContentToken)
+			adoptSavesFrom(appContext(), contentName_,
+				std::string{fallbackSaveDirectory(false)},
+				std::string{contentDirectory_},
+				stateFilenameExt());
+		else if(userSaveDirectory_.empty() ||
+			userSaveDirectory_ == optionSavePathDefaultToken)
+			adoptSavesFrom(appContext(), contentName_,
+				std::string{contentDirectory_},
+				std::string{fallbackSaveDirectory(true)},
+				stateFilenameExt());
+	}
 	app.loadSessionOptions();
 }
 

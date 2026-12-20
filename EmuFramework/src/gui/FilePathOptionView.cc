@@ -17,6 +17,7 @@
 #include <emuframework/FilePicker.hh>
 #include <emuframework/UserPathSelectView.hh>
 #include <emuframework/BackupFolder.hh>
+#include <emuframework/PromoDialogs.hh>
 import pathUtils;
 import imagine;
 import std;
@@ -28,19 +29,14 @@ constexpr SystemLogger log{"FilePathOptionView"};
 
 static FS::FileString savePathStrToDisplayName(ApplicationContext ctx, std::string_view savePathStr)
 {
-	if(savePathStr.size())
-	{
-		if(savePathStr == optionSavePathDefaultToken)
-			return "App Folder";
-		else if(auto name = EmuApp::get(ctx).folderDisplayName(savePathStr); name.size())
-			return FS::FileString{name};
-		else
-			return localPathDisplayName(savePathStr);
-	}
-	else
-	{
+	if(savePathStr.empty() ||
+		savePathStr == optionSavePathDefaultToken)
+		return "App Folder";
+	if(savePathStr == optionSavePathContentToken)
 		return "Content Folder";
-	}
+	if(auto name = EmuApp::get(ctx).folderDisplayName(savePathStr); name.size())
+		return FS::FileString{name};
+	return localPathDisplayName(savePathStr);
 }
 
 static auto savesMenuName(ApplicationContext ctx, std::string_view savePath)
@@ -65,15 +61,12 @@ static auto backupFolderName(std::string_view backupPath, std::string_view displ
 
 static auto backupSavesFolderName(ApplicationContext ctx, const EmuSystem &system)
 {
-	if(system.userSaveDirectory().size())
-		return std::string{savePathStrToDisplayName(ctx, system.userSaveDirectory())};
-	if(system.contentSaveDirectory().size())
-	{
-		if(auto name = EmuApp::get(ctx).folderDisplayName(system.contentSaveDirectory()); name.size())
-			return std::string{name};
-		return std::string{localPathDisplayName(system.contentSaveDirectory())};
-	}
-	return std::string{"Content Folder"};
+	if(system.userSaveDirectory() == optionSavePathContentToken)
+		// Same As Content: manual backup/restore covers every
+		// Library / Recent game's ROM folder, not just the
+		// loaded game's
+		return std::string{"Content Folders (Library)"};
+	return std::string{savePathStrToDisplayName(ctx, system.userSaveDirectory())};
 }
 
 static auto backupMenuName(ApplicationContext, std::string_view backupPath,
@@ -91,7 +84,7 @@ FilePathOptionView::FilePathOptionView(ViewAttachParams attach, bool customMenu)
 		savesMenuName(appContext(), system().userSaveDirectory()), attach,
 		[this](const Input::Event &e)
 		{
-			auto multiChoiceView = makeViewWithName<TextTableView>("Saves", 5);
+			auto multiChoiceView = makeViewWithName<TextTableView>("Saves", 4);
 			auto *savesView = multiChoiceView.get();
 			multiChoiceView->appendItem("Select Folder",
 				[this, savesView](const Input::Event &e)
@@ -100,7 +93,9 @@ FilePathOptionView::FilePathOptionView(ViewAttachParams attach, bool customMenu)
 					// Only the system folder picker opens, with no
 					// view pushed underneath it.
 					FilePicker::selectDirectory(attachParams(), e,
-						userSavePath.size() && userSavePath != optionSavePathDefaultToken ?
+						userSavePath.size() &&
+						userSavePath != optionSavePathDefaultToken &&
+						userSavePath != optionSavePathContentToken ?
 						std::string_view{userSavePath} : std::string_view{},
 						[this, savesView](CStringView path, std::string_view displayName)
 						{
@@ -111,7 +106,7 @@ FilePathOptionView::FilePathOptionView(ViewAttachParams attach, bool customMenu)
 							}
 							system().setUserSaveDirectory(path);
 							onSavePathChange(path);
-							savesView->item(4).compile(std::format("Current Folder: {}",
+							savesView->item(3).compile(std::format("Current Folder: {}",
 								displayName.size() ? std::string{displayName} :
 								std::string{savePathStrToDisplayName(appContext(), path)}));
 						});
@@ -119,8 +114,8 @@ FilePathOptionView::FilePathOptionView(ViewAttachParams attach, bool customMenu)
 			multiChoiceView->appendItem("Same As Content",
 				[this](View &view)
 				{
-					system().setUserSaveDirectory("");
-					onSavePathChange("");
+					system().setUserSaveDirectory(optionSavePathContentToken);
+					onSavePathChange(optionSavePathContentToken);
 					view.dismiss();
 				});
 			multiChoiceView->appendItem("App Folder",
@@ -130,6 +125,13 @@ FilePathOptionView::FilePathOptionView(ViewAttachParams attach, bool customMenu)
 					onSavePathChange(optionSavePathDefaultToken);
 					view.dismiss();
 				});
+			// Legacy Game Data Folder entry removed 2026-12-17 (user
+			// request). Kept under #if 0 so it can be restored by
+			// removing the guards and bumping the Saves item count
+			// back to 5 (Current Folder index 3 -> 4). A previously
+			// saved legacy folder path is just a custom save path
+			// and keeps working without this entry.
+#if 0
 			multiChoiceView->appendItem("Legacy Game Data Folder",
 				[this, savesView](View&, const Input::Event &e)
 				{
@@ -169,6 +171,7 @@ FilePathOptionView::FilePathOptionView(ViewAttachParams attach, bool customMenu)
 							}
 						}), e);
 				});
+#endif
 			multiChoiceView->appendItem(
 				std::format("Current Folder: {}", savePathStrToDisplayName(appContext(), system().userSaveDirectory())),
 				[]() {});
@@ -191,16 +194,7 @@ FilePathOptionView::FilePathOptionView(ViewAttachParams attach, bool customMenu)
 			view->setCustomDir(app().userScreenshotPath);
 			pushAndShow(std::move(view), e);
 		}
-	},
-	backupMenu
-	{
-		"Backup", attach,
-		[this](const Input::Event &e)
-		{
-			pushAndShow(makeView<BackupOptionView>(), e);
-		}
 	}
-
 {
 	if(!customMenu)
 	{
@@ -287,8 +281,7 @@ BackupOptionView::BackupOptionView(ViewAttachParams attach):
 		{
 			if(!app().autoBackup && !isProAppPackage())
 			{
-				app().postMessage(4, false,
-					"Auto Backup is available in the Pro version");
+				showProFeatureDialog(app(), attachParams(), "Auto Backup");
 				return;
 			}
 			app().autoBackup = item.flipBoolValue(*this);
@@ -313,19 +306,16 @@ BackupOptionView::BackupOptionView(ViewAttachParams attach):
 
 void FilePathOptionView::loadStockItems()
 {
+	// No Backup entry here: Backup lives on the main menu
+	// (2026-12-17) and opens BackupOptionView directly, so a
+	// second entry under File Paths would just duplicate it.
 	loadPathItems();
-	loadBackupItems();
 }
 
 void FilePathOptionView::loadPathItems()
 {
 	item.emplace_back(&savePath);
 	item.emplace_back(&screenshotPath);
-}
-
-void FilePathOptionView::loadBackupItems()
-{
-	item.emplace_back(&backupMenu);
 }
 
 void FilePathOptionView::onSavePathChange(std::string_view path)

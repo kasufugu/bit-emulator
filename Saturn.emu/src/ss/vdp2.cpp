@@ -25,6 +25,7 @@
 // SMPC clock change code.
 
 #include "ss.h"
+#include "perfdiag6.h" // PERFDIAG diag6 (diagnostic-only)
 #include <mednafen/mednafen.h>
 #include <mednafen/general.h>
 #include <mednafen/FileStream.h>
@@ -396,7 +397,7 @@ static INLINE void IncVCounter(const sscpu_timestamp_t event_timestamp)
 #endif
 
   SS_RequestMLExit();
-  VDP2REND_EndFrame();
+  { PerfDiag6::Scope perfDiag6Wait(PerfDiag6::B_VDP2WAIT); VDP2REND_EndFrame(); } // PERFDIAG diag6
   //printf("Meow: %d\n", VCounter);
  }
 
@@ -569,6 +570,7 @@ static INLINE int32 AddHCounter(const sscpu_timestamp_t event_timestamp, int32 c
 
 sscpu_timestamp_t Update(sscpu_timestamp_t timestamp)
 {
+ PerfDiag6::Scope perfDiag6Scope(PerfDiag6::B_VDP2EV); // PERFDIAG diag6
  int32 clocks = (timestamp - lastts) >> 2;
 
  if(MDFN_UNLIKELY(timestamp < lastts))
@@ -584,6 +586,9 @@ sscpu_timestamp_t Update(sscpu_timestamp_t timestamp)
  int32 tmp;
 
  ne = AddHCounter(timestamp, clocks);
+ { static bool diag67PrevVB = false; // diag67: VBIN rising edge = phase origin
+   if(Out_VB && !diag67PrevVB) Diag67NoteVbin(timestamp);
+   diag67PrevVB = Out_VB; }
  VDP1::SetHBVB(timestamp, HPhase > HPHASE_ACTIVE, Out_VB);
  tmp = SCU_SetHBVB(clocks, HPhase > HPHASE_ACTIVE, Out_VB);
  if(tmp < ne)
@@ -611,6 +616,62 @@ static INLINE void RegsWrite(uint32 A, uint16 V)
  A &= 0x1FE;
 
  RawRegs[A >> 1] = V;
+
+ // PERFDIAG diag30: write-stream trace for Master-Interp on/off comparison
+ // (see ss.cpp). Main-thread RegsWrite sees every path: interpreter Step,
+ // dynarec bus glue and DMA.
+ {
+  unsigned h = Diag30Vdp2RegHash;
+  h = (h ^ A) * 16777619U;
+  h = (h ^ V) * 16777619U;
+  Diag30Vdp2RegHash = h;
+  Diag30Vdp2RegWrites++;
+  // PERFDIAG diag35: interval-reset twin of the diag30 hash (see ss.h)
+  {
+   unsigned h35 = Diag35RegHash;
+   h35 = (h35 ^ A) * 16777619U;
+   h35 = (h35 ^ V) * 16777619U;
+   Diag35RegHash = h35;
+   Diag35RegWrites++;
+  }
+  if(A >= 0xC0 && A < 0xE0)
+  {
+   unsigned wh = Diag30Vdp2WinHash;
+   wh = (wh ^ A) * 16777619U;
+   wh = (wh ^ V) * 16777619U;
+   Diag30Vdp2WinHash = wh;
+   Diag30Vdp2WinWrites++;
+   // PERFDIAG diag35: interval-reset twin (see ss.h)
+   {
+    unsigned wh35 = Diag35WinHash;
+    wh35 = (wh35 ^ A) * 16777619U;
+    wh35 = (wh35 ^ V) * 16777619U;
+    Diag35WinHash = wh35;
+    Diag35WinWrites++;
+   }
+   // PERFDIAG diag34: bucket by CRT line (see ss.h). CRTLineCounter's high
+   // bit marks VBlank; lines >= 240 are blanking in every VRes mode here.
+   if((CRTLineCounter & 0x80000000U) || CRTLineCounter >= 240)
+    Diag34WinVbWrites++;
+   else
+   {
+    Diag34WinActWrites++;
+    Diag34WinLineSum += CRTLineCounter;
+   }
+   switch(A)
+   {
+    case 0xC0: Diag30Vdp2WinRegs[0] = V; break; // WPSX0
+    case 0xC2: Diag30Vdp2WinRegs[1] = V; break; // WPSY0
+    case 0xC4: Diag30Vdp2WinRegs[2] = V; break; // WPEX0
+    case 0xC6: Diag30Vdp2WinRegs[3] = V; break; // WPEY0
+    case 0xD0: Diag30Vdp2WinRegs[4] = V; break; // WCTLA
+    case 0xD8: Diag30Vdp2WinRegs[5] = V; break; // LWTA0 upper
+    case 0xDA: Diag30Vdp2WinRegs[6] = V; break; // LWTA0 lower
+    case 0xD2: Diag30Vdp2WinRegs[7] = V; break; // WCTLB
+    default: break;
+   }
+  }
+ }
 
  SS_DBGTI(SS_DBG_VDP2_REGW, "[VDP2] Register write 0x%03x: 0x%04x", A, V);
 
@@ -764,6 +825,42 @@ static INLINE uint32 RW(uint32 A, uint16* DB)
    const unsigned mask = (sizeof(T) == 2) ? 0xFFFF : (0xFF00 >> ((A & 1) << 3));
 
    VRAM[vri] = (VRAM[vri] &~ mask) | (*DB & mask);
+
+   // PERFDIAG diag30: VRAM write-stream hash (line-window table path)
+   {
+    unsigned h = Diag30Vdp2VramHash;
+    h = (h ^ (A & 0x7FFFF)) * 16777619U;
+    h = (h ^ (unsigned)(*DB & mask)) * 16777619U;
+    Diag30Vdp2VramHash = h;
+    Diag30Vdp2VramWrites++;
+    // PERFDIAG diag35: interval-reset twin (see ss.h)
+    {
+     unsigned h35 = Diag35VramHash;
+     h35 = (h35 ^ (A & 0x7FFFF)) * 16777619U;
+     h35 = (h35 ^ (unsigned)(*DB & mask)) * 16777619U;
+     Diag35VramHash = h35;
+     Diag35VramWrites++;
+    }
+    // PERFDIAG diag34: line bucket + distinct-address bitmap (see ss.h)
+    if((CRTLineCounter & 0x80000000U) || CRTLineCounter >= 240)
+     Diag34VramVbWrites++;
+    else
+     Diag34VramActWrites++;
+    Diag34VramBitmap[vri >> 3] |= (unsigned char)(1U << (vri & 7));
+    // diag52: interval twin with byte count (see ss.h)
+    {
+     unsigned h52 = Diag52Vdp2VramHash;
+     h52 = (h52 ^ (A & 0x7FFFF)) * 16777619U;
+     h52 = (h52 ^ (unsigned)(*DB & mask)) * 16777619U;
+     Diag52Vdp2VramHash = h52;
+     Diag52Vdp2VramWrites++;
+     Diag52Vdp2VramBytes += sizeof(T);
+     { unsigned h53 = Diag53CumVdp2Hash; // diag53 cumulative twin
+       h53 = (h53 ^ (A & 0x7FFFF)) * 16777619U;
+       h53 = (h53 ^ (unsigned)(*DB & mask)) * 16777619U;
+       Diag53CumVdp2Hash = h53; Diag53CumVdp2Writes++; Diag53CumVdp2Bytes += sizeof(T); }
+    }
+   }
   }
   else
    *DB = VRAM[vri];

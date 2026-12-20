@@ -247,9 +247,33 @@ FS::AssetDirectoryIterator ApplicationContext::openAssetDirectory(CStringView pa
 
 [[gnu::weak]] bool ApplicationContext::hasSystemDocumentPicker() const { return false; }
 
-[[gnu::weak]] bool ApplicationContext::showSystemDocumentPicker() { return false; }
+[[gnu::weak]] bool ApplicationContext::showSystemDocumentPicker(const char *) { return false; }
+
+[[gnu::weak]] std::string ApplicationContext::takeRecoveredPickerResult() { return {}; }
+
+[[gnu::weak]] bool ApplicationContext::showSystemImagePicker() { return false; }
 
 [[gnu::weak]] bool ApplicationContext::showSystemCreateDocumentPicker() { return false; }
+
+void ApplicationContext::pickerBreadcrumb(const char *stage) const
+{
+	// diag41: best-effort, never throw; flush+fsync so the line
+	// survives the process being killed around the system picker
+	try
+	{
+		auto path = FS::pathString(supportPath(), "picker-breadcrumb.log");
+		if(auto *f = std::fopen(path.c_str(), "a"))
+		{
+			std::fprintf(f, "%lld %s\n", (long long)std::time(nullptr), stage);
+			std::fflush(f);
+			::fsync(::fileno(f));
+			std::fclose(f);
+		}
+	}
+	catch(...)
+	{
+	}
+}
 
 [[gnu::weak]] FileIO ApplicationContext::openFileUri(CStringView uri, OpenFlags openFlags) const
 {

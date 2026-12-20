@@ -42,6 +42,7 @@ void EmuApp::saveConfigFile(FileIO &io)
 	{
 		recentContent.writeContent(io);
 	}
+	libraryContent.writeContent(io);
 	writeOptionValueIfNotDefault(io, imageEffectPixelFormat);
 	writeOptionValueIfNotDefault(io, menuScale);
 	writeOptionValueIfNotDefault(io, fontSize);
@@ -135,6 +136,12 @@ void EmuApp::saveConfigFile(FileIO &io)
 	writeOptionValueIfNotDefault(io, touchPrevAlpha);
 	writeOptionValueIfNotDefault(io, touchPresetState);
 	writeOptionValueIfNotDefault(io, menuDetail);
+	writeOptionValueIfNotDefault(io, CFGKEY_REVIEW_SESSION_COUNT,
+		reviewSessionCount, 0);
+	writeOptionValueIfNotDefault(io, CFGKEY_REVIEW_PROMPT_STATE,
+		reviewPromptState, 0);
+	writeOptionValueIfNotDefault(io, CFGKEY_REVIEW_LAST_SHOWN_SESSION,
+		reviewLastShownSession, 0);
 	// keep legacy Simple Menus / Developer Settings keys in sync for downgrades
 	writeOptionValue(io, CFGKEY_SIMPLE_MENUS, menuDetail == MenuDetail::Simple);
 	writeOptionValue(io, CFGKEY_DEVELOPER_SETTINGS, menuDetail == MenuDetail::Advanced);
@@ -202,6 +209,17 @@ EmuApp::ConfigParams EmuApp::loadConfigFile(ApplicationContext ctx)
 				}
 				case CFGKEY_RECENT_CONTENT_V2:
 					return AppMeta::handlesRecentContent ? system().readConfig(ConfigType::MAIN, io, key) : recentContent.readContent(io, system());
+				case CFGKEY_LIBRARY_CONTENT:
+					return libraryContent.readContent(io);
+				case CFGKEY_REVIEW_SESSION_COUNT:
+					return readOptionValue<int>(io, [this](int v)
+						{ reviewSessionCount = std::max(v, 0); });
+				case CFGKEY_REVIEW_PROMPT_STATE:
+					return readOptionValue<int>(io, [this](int v)
+						{ reviewPromptState = std::clamp(v, 0, 3); });
+				case CFGKEY_REVIEW_LAST_SHOWN_SESSION:
+					return readOptionValue<int>(io, [this](int v)
+						{ reviewLastShownSession = std::max(v, 0); });
 				case CFGKEY_FRAME_INTERVAL: return readOptionValue(io, frameInterval);
 				case CFGKEY_FRAME_RATE: return readOptionValue<FrameDuration>(io, [&](auto &&val){outputTimingManager.setFrameRateOption(VideoSystem::NATIVE_NTSC, val);});
 				case CFGKEY_FRAME_RATE_PAL: return readOptionValue<FrameDuration>(io, [&](auto &&val){outputTimingManager.setFrameRateOption(VideoSystem::PAL, val);});

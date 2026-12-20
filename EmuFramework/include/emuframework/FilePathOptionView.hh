@@ -51,12 +51,10 @@ public:
 	FilePathOptionView(ViewAttachParams attach, bool customMenu = false);
 	void loadStockItems();
 	void loadPathItems();
-	void loadBackupItems();
 
 protected:
 	TextMenuItem savePath;
 	TextMenuItem screenshotPath;
-	TextMenuItem backupMenu;
 	StaticArrayList<MenuItem*, 10> item;
 
 	void onSavePathChange(std::string_view path);

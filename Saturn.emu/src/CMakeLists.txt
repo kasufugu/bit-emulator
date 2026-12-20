@@ -44,3 +44,22 @@ target_sources(saturnemu PRIVATE
 	ss/input/multitap.cpp
 	ss/input/wheel.cpp
 )
+# PERFDIAG diag9 (diagnostic-only): SH2 dynarec spike, arm64 only.
+# The C source includes assem_arm64.c; linkage_arm64.s provides the
+# slice entry/exit and the 16 MB code buffer + memory_map in .bss.
+# Hidden visibility keeps the dynarec's generic global names
+# (start, source, hash_table, ...) from interposing in libmain.so.
+if(CMAKE_SYSTEM_PROCESSOR STREQUAL "aarch64")
+	# linkage_arm64.s is assembled via linkage_arm64.c (.include):
+	# enable_language(ASM) fails with this toolchain setup and CMake
+	# drops .s sources otherwise.
+	target_sources(saturnemu PRIVATE
+		ss/dynarec/sh2_dynarec.c
+		ss/dynarec/linkage_arm64.c
+	)
+	set_source_files_properties(ss/dynarec/linkage_arm64.c PROPERTIES
+		COMPILE_OPTIONS "-fvisibility=hidden;-I${CMAKE_CURRENT_SOURCE_DIR}/ss/dynarec"
+		OBJECT_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/ss/dynarec/linkage_arm64.s)
+	set_source_files_properties(ss/dynarec/sh2_dynarec.c PROPERTIES
+		COMPILE_OPTIONS "-fvisibility=hidden;-Wno-unused-function;-Wno-unused-variable;-Wno-unused-but-set-variable;-fno-sanitize=address,undefined")
+endif()

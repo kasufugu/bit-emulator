@@ -25,6 +25,7 @@
 // Ignore T4-T7 in hires and 31KHz monitor mode.
 
 #include "ss.h"
+#include "perfdiag6.h" // PERFDIAG diag6 (diagnostic-only)
 #include <mednafen/mednafen.h>
 #include <mednafen/Time.h>
 #include <mednafen/MThreading.h>
@@ -3187,6 +3188,9 @@ static NO_INLINE void DrawLine(const uint16 out_line, const uint16 vdp2_line, co
 //
 //
 static MThreading::Thread* RThread = NULL;
+int Diag36Vdp2SyncDraws = 0; // PERFDIAG diag36 (perf log; declared in ss.h)
+static std::atomic<bool> diag36Vdp2SyncDraw{false}; // PERFDIAG diag37: render-race probe ruled out in diag36; default off, toggle kept
+void SS_SetDiagVdp2SyncDraw(bool enabled) { diag36Vdp2SyncDraw.store(enabled, std::memory_order_relaxed); } // PERFDIAG diag36
 IG::ThreadId RThreadId{};
 
 enum
@@ -3239,7 +3243,7 @@ static int RThreadEntry(void* data)
 
    case COMMAND_DRAW_LINE:
 	//for(unsigned i = 0; i < 2; i++)
-	DrawLine((uint16)wqe->Arg32, wqe->Arg32 >> 16, wqe->Arg16);
+	{ PerfDiag6::RendScope perfDiag6Rend; DrawLine((uint16)wqe->Arg32, wqe->Arg32 >> 16, wqe->Arg16); } // PERFDIAG diag6
 	//
 	break;
 
@@ -3416,10 +3420,19 @@ void VDP2REND_DrawLine(const int vdp2_line, const uint32 crt_line, const bool fi
   if(espec->InterlaceOn)
    out_line = (out_line << 1) | espec->InterlaceField;
 
-  WWQ(COMMAND_DRAW_LINE, ((uint16)vdp2_line << 16) | out_line, field);
+  { PerfDiag6::Scope perfDiag6Wait(PerfDiag6::B_VDP2WAIT); WWQ(COMMAND_DRAW_LINE, ((uint16)vdp2_line << 16) | out_line, field); } // PERFDIAG diag6
   //
   //
   WQ.notifyWrite();
+  // PERFDIAG diag36: synchronous line rendering. Queued writes are FIFO,
+  // but DrawLine also reads live VRAM/CRAM/regs that later guest writes
+  // (other paths) can mutate while the line sits in the queue; draining
+  // here makes rendering observe exactly the state at queue time.
+  if(diag36Vdp2SyncDraw.load(std::memory_order_relaxed))
+  {
+   WQ.waitForSize(0);
+   Diag36Vdp2SyncDraws++;
+  }
 
   NextOutLine = crt_line + 1;
  }

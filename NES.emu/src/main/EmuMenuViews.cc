@@ -345,17 +345,15 @@ class CustomVideoOptionView : public VideoOptionView, public MainAppHelper
 		{"Custom File", attachParams(), [this](Input::Event e)
 			{
 				auto fsFilter = [](std::string_view name) { return endsWithAnyCaseless(name, ".pal"); };
-				auto fPicker = makeView<FilePicker>(FSPicker::Mode::FILE, fsFilter, e, false);
-				fPicker->setOnSelectPath(
-					[this](FSPicker &picker, CStringView path, std::string_view name, Input::Event)
+				FilePicker::selectSingleFile(attachParams(), e, fsFilter, false,
+					app().contentSearchPath,
+					[this](CStringView path, std::string_view name)
 					{
 						setPalette(appContext(), path.data());
 						defaultPal.setSelected(defaultPaletteCustomFileIdx());
 						dismissPrevious();
-						picker.dismiss();
+						return true;
 					});
-				fPicker->setPath(app().contentSearchPath, e);
-				app().pushAndShowModalView(std::move(fPicker), e);
 				return false;
 			}},
 	};
@@ -636,7 +634,6 @@ public:
 		item.emplace_back(&patchesPath);
 		item.emplace_back(&palettesPath);
 		item.emplace_back(&fdsBios);
-		loadBackupItems();
 	}
 };
 

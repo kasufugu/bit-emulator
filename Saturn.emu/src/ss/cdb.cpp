@@ -133,6 +133,8 @@
 // TODO: Test play command while filesys op is in progress.
 
 #include "ss.h"
+#include "perfdiag6.h" // PERFDIAG diag6 (diagnostic-only)
+#include <mutex> // PERFDIAG diag7
 #include <mednafen/mednafen.h>
 #include "scu.h"
 #include "sound.h"
@@ -626,6 +628,7 @@ enum : int { CDDABuf_MaxCount = 4 + 588 + 4 };
 static uint16 CDDABuf[CDDABuf_MaxCount][2];
 static uint32 CDDABuf_RP, CDDABuf_WP;
 static uint32 CDDABuf_Count;
+static std::mutex CDDABufMutex; // PERFDIAG diag7: SCSP worker consumes CDDA
 
 static uint8 SecPreBuf[2352 + 96];
 static int SecPreBuf_In;
@@ -2100,6 +2103,7 @@ static void CheckBufPauseResume(void)
 template<unsigned sample_shift = 0>
 static INLINE void BufferCDDA(const uint8* inbuf)
 {
+ std::lock_guard<std::mutex> cddaLock(CDDABufMutex); // PERFDIAG diag7
  if(!CDDABuf_Count)
  {
   for(int i = 0; i < CDDABuf_PrefillCount; i++)
@@ -2513,6 +2517,7 @@ static void Drive_Run(int64 clocks)
 
 void CDB_GetCDDA(uint16* outbuf)
 {
+ std::lock_guard<std::mutex> cddaLock(CDDABufMutex); // PERFDIAG diag7
  outbuf[0] = outbuf[1] = 0;
 
  if(CDDABuf_Count)
@@ -2543,6 +2548,7 @@ static void ClearPendingSec(void)
 
 sscpu_timestamp_t CDB_Update(sscpu_timestamp_t timestamp)
 {
+ PerfDiag6::Scope perfDiag6Scope(PerfDiag6::B_CDB); // PERFDIAG diag6
  if(MDFN_UNLIKELY(timestamp < lastts))
  {
   SS_DBG(SS_DBG_WARNING | SS_DBG_CDB, "[CDB] [BUG] timestamp(%d) < lastts(%d)\n", timestamp, lastts);
@@ -4115,6 +4121,17 @@ uint16 CDB_Read(uint32 offset)
 	 }
 
 	 ret = DT.FIFO[DT.FIFO_RP];
+	 { // diag52: CD data-transfer read stream
+	  unsigned h52 = Diag52CdHash;
+	  h52 = (h52 ^ (unsigned)ret) * 16777619U;
+	  Diag52CdHash = h52;
+	  Diag52CdReads++;
+	  Diag52CdBytes += 2;
+	  { unsigned h53 = Diag53CumCdHash; // diag53 cumulative twin
+	    h53 = (h53 ^ (unsigned)ret) * 16777619U;
+	    Diag53CumCdHash = h53; Diag53CumCdReads++; Diag53CumCdBytes += 2; }
+  Diag55NoteCdRead(); // diag55: master PC at CD FIFO read
+	 }
 	 DT.FIFO_RP = (DT.FIFO_RP + 1) % (sizeof(DT.FIFO) / sizeof(DT.FIFO[0]));
 	 DT.FIFO_In -= (bool)DT.FIFO_In;
 	 //
@@ -4123,6 +4140,7 @@ uint16 CDB_Read(uint32 offset)
 	break;
 
   case 0x2:	// HIRQ
+	Diag52CdHirqReads++; // diag52
 	ret = HIRQ;
 	break;
 

@@ -31,7 +31,7 @@ constexpr auto confirmDeleteProfileStr = "Delete profile from the configuration 
 
 IdentInputDeviceView::IdentInputDeviceView(ViewAttachParams attach):
 	View(attach),
-	text{attach.rendererTask, "Push a key on any input device enter its configuration menu", &defaultFace()},
+	text{attach.rendererTask, "Push a key on any input device to enter its configuration menu", &defaultFace()},
 	quads{attach.rendererTask, {.size = 1}} {}
 
 void IdentInputDeviceView::place()

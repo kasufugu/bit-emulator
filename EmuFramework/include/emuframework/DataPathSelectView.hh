@@ -75,24 +75,24 @@ public:
 			[=](View &view, const Input::Event &e)
 			{
 				auto &thisView = asThis(view);
-				auto fPicker = view.makeView<FilePicker>(FSPicker::Mode::FILE, thisView.fsFilter, e,
-					archiveMode == ArchivePathSelectMode::include);
-				fPicker->setPath(thisView.searchDir, e);
-				fPicker->setOnSelectPath(
-					[=](FSPicker &picker, CStringView path, std::string_view displayName, const Input::Event&)
+				// System document picker directly, like folder
+				// selection; in-app browser only as fallback.
+				FilePicker::selectSingleFile(view.attachParams(), e,
+					mode == DataPathSelectMode::File ? thisView.fsFilter : NameFilterFunc{},
+					archiveMode == ArchivePathSelectMode::include,
+					thisView.searchDir,
+					[=, &thisView](CStringView path, std::string_view displayName)
 					{
 						if(mode == DataPathSelectMode::Folder && !EmuApp::hasArchiveExtension(displayName))
 						{
-							picker.applicationAs<EmuApp>().postErrorMessage("File doesn't have a valid extension");
-							return;
+							thisView.app().postErrorMessage("File doesn't have a valid extension");
+							return false;
 						}
 						if(!onFileChange(path, FS::file_type::regular))
-							return;
-						picker.popTo();
-						picker.dismissPrevious();
-						picker.dismiss();
+							return false;
+						thisView.dismiss();
+						return true;
 					});
-				thisView.app().pushAndShowModalView(std::move(fPicker), e);
 			}
 		},
 		unset

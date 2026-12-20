@@ -378,6 +378,11 @@ PixmapImage PixmapReader::load(IO io, PixmapReaderParams params) const
 	return PixmapImage{std::move(io), params};
 }
 
+PixmapImage PixmapReader::loadUri(const char *, PixmapReaderParams) const
+{
+	return {}; // no URI decoder on this platform; caller falls back to load(IO)
+}
+
 PixmapImage PixmapReader::load(const char *name, PixmapReaderParams params) const
 {
 	if(!std::string_view{name}.ends_with(".png"))

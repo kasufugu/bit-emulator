@@ -660,6 +660,15 @@ sscpu_timestamp_t SH7095::DMA_Update(sscpu_timestamp_t et)
 #ifdef MDFN_ENABLE_DEV_BUILD
  assert(timestamp != SS_EVENT_DISABLED_TS);
 #endif
+ // PERFDIAG diag20: diag17's SH2-DMA catch-up REMOVED. DMA_Update is a
+ // periodic event (every 32/128 cycles per CPU), not a transfer start, so
+ // this fired ~5,300 times/frame in VF2 fights (diag19 log: 1.6M catch-ups
+ // per ~300 frames, ~61k interpreter-stepped cycles/frame plus a cache
+ // purge each), inflating the shdma bucket from ~1.2ms to ~3.1ms. It never
+ // fixed the face bands alone (diag17), and with diag20's strict master
+ // lead cap the lag it compensated for no longer exists. The rare
+ // start-of-transfer catch-ups (SCU DMA start, VDP1 draw start, diag16)
+ // are kept: ~1-2/frame, negligible cost, still protective.
 
  if(MDFN_UNLIKELY(et < DMA_Timestamp))
  {
@@ -780,6 +789,29 @@ void SH7095::DMA_StartSG(void)
 // should not be used(due to caching of variables in DMA_DoTransfer()).
 NO_INLINE void SH7095::DMA_RecalcRunning(void)
 {
+ { // diag52: SH2 DMA start = run-condition rising edge per channel
+  static bool diag52PrevRun[2][2] = {};
+  const unsigned cpu52 = (cpu_name[0] == 'S') ? 1 : 0;
+  for(unsigned ch = 0; ch < 2; ch++)
+  {
+   const bool run52 = DMA_RunCond(ch);
+   if(run52 && !diag52PrevRun[cpu52][ch])
+   {
+    const unsigned ts52 = (DMACH[ch].CHCR >> 10) & 3;
+    const uint32 count52 = DMACH[ch].TCR ? DMACH[ch].TCR : 0x1000000;
+    unsigned h52 = Diag52ShDmaHash[cpu52];
+    h52 = (h52 ^ ch) * 16777619U;
+    h52 = (h52 ^ DMACH[ch].SAR) * 16777619U;
+    h52 = (h52 ^ DMACH[ch].DAR) * 16777619U;
+    h52 = (h52 ^ DMACH[ch].TCR) * 16777619U;
+    h52 = (h52 ^ DMACH[ch].CHCR) * 16777619U;
+    Diag52ShDmaHash[cpu52] = h52;
+    Diag52ShDmaStarts[cpu52]++;
+    Diag52ShDmaBytes[cpu52] += (long long)count52 * ((ts52 == 3) ? 16 : (1 << ts52));
+   }
+   diag52PrevRun[cpu52][ch] = run52;
+  }
+ }
  DMA_PenaltyKludgeAmount = 0;
 
  for(unsigned ch = 0; ch < 2; ch++)
@@ -1938,6 +1970,11 @@ INLINE T SH7095::OnChipRegRead_INLINE(uint32 A)
   const unsigned shift = ((sizeof(T) != 2) ? (((A & 1) ^ 1) << 3) : 0);
   uint16 ret = 0;
 
+  if(Am >= 0x10 && Am <= 0x19) // diag52: FRT register reads
+   { const int c53 = cpu_name[4] == 'S' ? 1 : 0; Diag52FrtReads[c53]++; Diag53CumFrtReads[c53]++; } // diag52/diag53
+  else if(Am >= 0x80 && Am <= 0x8F) // diag52: WDT register reads
+   { const int c53 = cpu_name[4] == 'S' ? 1 : 0; Diag52WdtReads[c53]++; Diag53CumWdtReads[c53]++; } // diag52/diag53
+
   if(Am < 0x20)
    MA_until = (MA_until + 11) &~ 1; // FIXME: not quite right. //3;
   else if((Am >= 0x60 && Am < 0xA0) || Am >= 0xE0)
@@ -2000,6 +2037,7 @@ INLINE T SH7095::OnChipRegRead_INLINE(uint32 A)
 
    case 0x12:
 	FRT_WDT_Update();
+	if(cpu_name[4] != 'S') Diag55NoteMasterFrc(FRT.FRC); // diag55: master FRC value progression
 	//
 	FRT.RW_Temp = FRT.FRC;
 	ret = FRT.FRC >> 8;
@@ -2221,6 +2259,24 @@ void INLINE SH7095::BSC_BusWrite(uint32 A, T V, const bool BurstHax, int32* SH2D
 
  SH7095_DB = DB;
 
+ // PERFDIAG diag9: CPU/SH2-DMA writes can overwrite compiled code or
+ // shadowed VRAM code; notify the dynarec (no-op unless it is active).
+ // PERFDIAG diag11: strip the cache-through bit first; writes through
+ // the 0x2xxxxxxx mirror (common for code loading) previously missed
+ // the notify entirely, leaving stale compiled blocks.
+ if(DiagSH2DynarecActive())
+ {
+  const uint32 NA = A & ~0x20000000U;
+  if(NA >= 0x00200000 && NA < 0x00300000)
+   DiagSH2DynarecWriteNotify(NA, sizeof(T));
+  else if(NA >= 0x06000000 && NA < 0x08000000)
+   DiagSH2DynarecWriteNotify(0x06000000 | (NA & 0xFFFFF), sizeof(T));
+  else if(NA >= 0x05C00000 && NA < 0x05C80000)
+   DiagSH2DynarecVramWrite(0, NA - 0x05C00000, sizeof(T));
+  else if(NA >= 0x05E00000 && NA < 0x05F00000)
+   DiagSH2DynarecVramWrite(1, (NA - 0x05E00000) & 0x7FFFF, sizeof(T));
+ }
+
  if(!BurstHax)
  {
   BSC.last_mem_addr = A;
@@ -2311,6 +2367,21 @@ INLINE T SH7095::ExtBusRead_INLINE(uint32 A)
 
  A &= (1U << 27) - 1;
 
+ if(!BurstHax && A >= 0x00100000) // diag54: cumulative register-read counts per CPU (dynarec bus reads land here too)
+ {
+  const int c54 = cpu_name[4] == 'S' ? 1 : 0;
+  if(A >= 0x05F80000 && A <= 0x05FBFFFF) { Diag54Rd[c54][0]++; if(((A & 0x1FF) & ~3U) == 0x04) Diag54Rd[c54][1]++; } // VDP2 regs / TVSTAT
+  else if(A >= 0x05FE0000 && A <= 0x05FEFFFF) Diag54Rd[c54][2]++; // SCU regs
+  else if(A >= 0x05800000 && A <= 0x058FFFFF && (A & 0x7FFF) < 0x1000) Diag54Rd[c54][3]++; // CD block regs (HIRQ/CR/FIFO)
+  else if(A >= 0x00100000 && A <= 0x0017FFFF) Diag54Rd[c54][4]++; // SMPC
+  else if(A >= 0x05D00000 && A <= 0x05D7FFFF) Diag54Rd[c54][5]++; // VDP1 regs
+ }
+
+ // PERFDIAG diag8: serialize IO-region accesses between master/slave threads
+ std::unique_lock<std::mutex> diagSH2IOLock;
+ if(DiagSH2ParallelEnabled() && ((A >= 0x00100000 && A < 0x00200000) || (A >= 0x01000000 && A < 0x06000000)))
+  diagSH2IOLock = std::unique_lock<std::mutex>(DiagSH2IOMutex);
+
  if(timestamp > SH7095_mem_timestamp)
   SH7095_mem_timestamp = timestamp;
 
@@ -2345,6 +2416,11 @@ template<bool SlavePenalty, typename T>
 INLINE void SH7095::ExtBusWrite_INLINE(uint32 A, T V)
 {
  A &= (1U << 27) - 1;
+
+ // PERFDIAG diag8: serialize IO-region accesses between master/slave threads
+ std::unique_lock<std::mutex> diagSH2IOLock;
+ if(DiagSH2ParallelEnabled() && ((A >= 0x00100000 && A < 0x00200000) || (A >= 0x01000000 && A < 0x06000000)))
+  diagSH2IOLock = std::unique_lock<std::mutex>(DiagSH2IOMutex);
 
  if(timestamp > SH7095_mem_timestamp)
   SH7095_mem_timestamp = timestamp;
@@ -2476,6 +2552,8 @@ static INLINE uint32 cmov_eq_thing(const uint32 reg_compval, const uint32 mem_co
 
 INLINE void SH7095::Cache_AssocPurge(const uint32 A)
 {
+ Diag30CacheAssocPurges++; // PERFDIAG diag30
+ Diag51CacheAssocPurges[cpu_name[4] == 'S' ? 1 : 0]++; // diag51
  const uint32 ATM = A & (0x7FFFF << 10);
  auto* cent = &Cache[(A >> 4) & 0x3F];
 
@@ -2531,6 +2609,8 @@ INLINE void SH7095::Cache_WriteUpdate(uint32 A, T V)
 template<typename T>
 INLINE void SH7095::Cache_WriteAddressArray(uint32 A, T V)
 {
+ Diag30CacheArrayWrites++; // PERFDIAG diag30
+ Diag51CacheAddrWrites[cpu_name[4] == 'S' ? 1 : 0]++; // diag51
  const unsigned way = (CCR >> 6) & 0x3;
  const unsigned ena = (A >> 4) & 0x3F;
 
@@ -2543,6 +2623,8 @@ INLINE void SH7095::Cache_WriteAddressArray(uint32 A, T V)
 template<typename T>
 INLINE void SH7095::Cache_WriteDataArray(uint32 A, T V)
 {
+ Diag30CacheArrayWrites++; // PERFDIAG diag30
+ Diag51CacheDataWrites[cpu_name[4] == 'S' ? 1 : 0]++; // diag51
  const unsigned way = (A >> 10) & 0x3;
  const unsigned ena = (A >> 4) & 0x3F;
 
@@ -2554,6 +2636,8 @@ INLINE void SH7095::Cache_WriteDataArray(uint32 A, T V)
 template<typename T>
 INLINE T SH7095::Cache_ReadAddressArray(uint32 A)
 {
+ Diag30CacheArrayReads++; // PERFDIAG diag30
+ Diag51CacheAddrReads[cpu_name[4] == 'S' ? 1 : 0]++; // diag51
  const unsigned way = (CCR >> 6) & 0x3;
  const unsigned ena = (A >> 4) & 0x3F;
 
@@ -2565,6 +2649,8 @@ INLINE T SH7095::Cache_ReadAddressArray(uint32 A)
 template<typename T>
 INLINE T SH7095::Cache_ReadDataArray(uint32 A)
 {
+ Diag30CacheArrayReads++; // PERFDIAG diag30 (note: FetchIF Mr. Booones path also lands here)
+ Diag51CacheDataReads[cpu_name[4] == 'S' ? 1 : 0]++; // diag51
  const unsigned way = (A >> 10) & 0x3;
  const unsigned ena = (A >> 4) & 0x3F;
 
@@ -2775,7 +2861,7 @@ INLINE void SH7095::Cache_CheckReadIncoherency(CacheEntry* cent, const int way, 
  }										\
 }
 
-#define CHECK_EXIT_RESUME() { if(NeedSlaveCall > 0) CPU[1].RunSlaveUntil(timestamp); if(NeedSlaveCall < 0) CPU[1].RunSlaveUntil_Debug(timestamp); }
+#define CHECK_EXIT_RESUME() { if(!DiagSH2ParallelEnabled()) { if(NeedSlaveCall > 0) CPU[1].RunSlaveUntil(timestamp); if(NeedSlaveCall < 0) CPU[1].RunSlaveUntil_Debug(timestamp); } } // PERFDIAG diag8
 #define OnChipRegRead(T, A) OnChipRegRead_INLINE<T>(A)
 #define ExtBusRead(T, BurstHax, A) ExtBusRead_NI<which, false, T, BurstHax>(A)
 #define ExtBusWrite(T, A, V) ExtBusWrite_NI<which, false, T>(A, V)
@@ -2823,6 +2909,9 @@ static NO_INLINE MDFN_HOT MDFN_FASTCALL void C_MemWriteRT(uint32 A, T V)
 
 INLINE void SH7095::SetCCR(uint8 V)
 {
+ Diag30CcrWrites++; // PERFDIAG diag30
+ Diag51CcrWrites[cpu_name[4] == 'S' ? 1 : 0]++; // diag51
+ Diag30CcrLast[cpu_name[4] == 'S' ? 1 : 0] = V; // PERFDIAG diag30
  if(CCR != V)
   SS_DBG(SS_DBG_SH2_CACHE | SS_DBG_SH2_CACHE_NOISY, "[%s] CCR changed: 0x%02x->0x%02x%s\n", cpu_name, CCR, V, (V & CCR_CP) ? " (CACHE PURGE!)" : "");
 
@@ -3400,7 +3489,7 @@ static const uint8 InstrDecodeTab[65536] =
 #define MemWrite8(A, V) MWFP8[(A) >> 29]((A), (V));
 #define MemWrite16(A, V) MWFP16[(A) >> 29]((A), (V));
 #define MemWrite32(A, V) MWFP32[(A) >> 29]((A), (V));
-#define CHECK_EXIT_RESUME() { if(EmulateICache && !which) { if(DebugMode) CPU[1].RunSlaveUntil_Debug(timestamp); else CPU[1].RunSlaveUntil(timestamp); } }
+#define CHECK_EXIT_RESUME() { if(EmulateICache && !which && !DiagSH2ParallelEnabled()) { if(DebugMode) CPU[1].RunSlaveUntil_Debug(timestamp); else CPU[1].RunSlaveUntil(timestamp); } } // PERFDIAG diag8
 #define CONST_VAR(T, n) const T n
 #define RESUME_VAR(T, n) T n
 

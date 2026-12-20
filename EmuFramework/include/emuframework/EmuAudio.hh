@@ -16,6 +16,7 @@
 	along with EmuFramework.  If not, see <http://www.gnu.org/licenses/> */
 
 #include <emuframework/EmuOptions.hh>
+#include <emuframework/PitchPreservingStretch.hh>
 #ifndef IG_USE_MODULE_IMAGINE
 #include <imagine/audio/OutputStream.hh>
 #include <imagine/audio/Manager.hh>
@@ -52,6 +53,12 @@ struct AudioFlags
 
 inline constexpr AudioFlags defaultAudioFlags{.enabled = 1, .enabledDuringAltSpeed = 1};
 
+// diag77: audio ring-buffer size multiplier probe (1 = normal,
+// 2 = Large, 4 = XLarge). Applied in EmuAudio::start(), i.e. on
+// resume / content reload. Default 1 = current behaviour.
+void setDiagAudioBufferMultiplier(int mult);
+int diagAudioBufferMultiplier();
+
 class EmuAudio
 {
 public:
@@ -80,6 +87,17 @@ public:
 	// writeFrames() follows this, not the target, so the amount of
 	// audio written matches the frames actually produced.
 	void setEffectiveSpeedMultiplier(double speed) { effectiveSpeedMultiplier = speed; }
+	// diag77: pitch-preserving stretch at 1x (Async Pacing Full only,
+	// driven by EmuSystemTask's dynamic-rate control). Ratio < 1
+	// expands the audio duration without changing pitch; 0 = off.
+	void setDiagPitchStretchRatio(double ratio)
+	{
+		if(ratio <= 0. && diagPitchStretchRatio > 0.)
+		{
+			diagStretch.clear();
+		}
+		diagPitchStretchRatio = ratio;
+	}
 	float volume() const { return currentVolume; }
 	bool setMaxVolume(int8_t vol);
 	int8_t maxVolume() const { return std::round(maxVolume_ * 100.f); }
@@ -101,6 +119,13 @@ protected:
 	SteadyClockTimePoint lastUnderrunTime{};
 	double speedMultiplier{1.};
 	double effectiveSpeedMultiplier{1.};
+	// Pitch-preserving time-stretch state for fast-forward audio.
+	PitchPreservingStretch ffStretch;
+	bool ffStretchLogged{};
+	// diag77: separate stretch state for the 1x Full-pacing probe so
+	// it never shares state with the fast-forward path.
+	PitchPreservingStretch diagStretch;
+	double diagPitchStretchRatio{};
 	size_t targetBufferFillBytes{};
 	size_t bufferIncrementBytes{};
 	int defaultRate;

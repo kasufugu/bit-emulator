@@ -36,6 +36,22 @@ void SaveBackupRAM(IG::FileIO&);
 void LoadBackupRAM(IG::FileIO&);
 }
 
+// PERFDIAG diag5 (diagnostic-only): defined in EmuSystemTask.cc;
+// extern "C++" so the declarations are not module-partition mangled
+static int diag14FieldEven{}, diag14FieldOdd{}, diag14FieldRepeat{}, diag14WeaveBob{};
+static int diag14LastDrawnField = -1;
+static bool diag14InRenderFramebuffer{};
+static int diag14AudioFades{}; // PERFDIAG diag14: MidSync fade-in triggers
+
+extern "C++" namespace EmuEx
+{
+void setDiagPitchStretch(bool);
+void setDiagDynamicRate(bool);
+void setDiagAudioBufferMultiplier(int);
+void setDiagAsyncPacing(bool); // PERFDIAG diag28: apply fast-mode default at load
+void setDiagHybridPacing(bool); // PERFDIAG diag37: Hybrid pacing A/B (default off)
+}
+
 namespace EmuEx
 {
 
@@ -219,8 +235,68 @@ static ArchiveIO scanCDImages(ArchiveIO arch)
 	}
 }
 
+// diag39: user-facing mode switches are Compatibility Mode (per game)
+// and Async Pacing Off/Hybrid/Full (global, Hybrid default). Compatibility OFF = fast mode: SH2 dynarec
+// (slice512/MemWait+4/Strict RAM Sync defaults live in the core) + the
+// user's Async Pacing choice honoured as-is + the stored Deinterlace
+// choice (Weave by default). Compatibility ON = original behaviour:
+// interpreter + effective pacing forced Off + Bob forced as the
+// effective deinterlace only; stored Async Pacing/Deinterlace choices
+// are never overwritten, so turning it OFF restores them. The diag
+// pacing flags always hold the effective value. Live-switchable, same
+// mechanism as the former Diag toggles.
+
+// Product fast-mode defaults (frozen 2026-12-20): dynarec with
+// slice 512 / Strict RAM Sync cap 128 / MemWait +4 live in the core;
+// the former diagnostic probes are fixed Off here so no external
+// input can change them. Timing cache / cache visibility stay Off.
+void SaturnSystem::applyFastModeDefaults()
+{
+ diagDynarecMasterInterp = false;
+ diagDynarecIntYield = false;
+ diagDmaSync = false;
+ diagTimingCache = false;
+ diagMemWaitValue = 4; diagDynarecMemWait1=false; diagDynarecMemWait2=false; diagDynarecMemWait4=true; diagDynarecMemWait8=false; diagMemWait0=false;
+ MDFN_IEN_SS::SS_SetDiagSH2DynarecMasterInterp(false);
+ MDFN_IEN_SS::SS_SetDiagTcache(false);
+ MDFN_IEN_SS::SS_SetDiagTcScale(100);
+ MDFN_IEN_SS::SS_SetDiagTcWho(0);
+ MDFN_IEN_SS::SS_SetDiagVcache(false);
+ MDFN_IEN_SS::SS_SetDiagVcWho(0);
+ MDFN_IEN_SS::SS_SetDiagVcSync(false);
+ MDFN_IEN_SS::SS_SetDiagVcBios(false);
+ MDFN_IEN_SS::SS_SetDiagTcWhere(0, 0);
+ MDFN_IEN_SS::SS_SetDiagSH2DynarecIntYield(false);
+ MDFN_IEN_SS::SS_SetDiagSH2DynarecDmaSync(false);
+ MDFN_IEN_SS::SS_SetDiagDmaEndDelay(0);
+ MDFN_IEN_SS::SS_SetDiagVbSync(false);
+ MDFN_IEN_SS::SS_SetDiagSH2DynarecMemWait1(false);
+ MDFN_IEN_SS::SS_SetDiagSH2DynarecMemWait2(false);
+ MDFN_IEN_SS::SS_SetDiagSH2DynarecMemWait4(true);
+ MDFN_IEN_SS::SS_SetDiagSH2DynarecMemWait8(false);
+}
+
+void SaturnSystem::applyModeSettings()
+{
+	applyFastModeDefaults();
+	diagSH2Dynarec = !compatibilityMode;
+	MDFN_IEN_SS::SS_SetDiagSH2Dynarec(diagSH2Dynarec);
+	int effectivePacing = compatibilityMode ? 0 : asyncPacingMode;
+	diagAsyncPacing = effectivePacing == 2;
+	setDiagAsyncPacing(diagAsyncPacing);
+	diagHybridPacing = effectivePacing == 1;
+	setDiagHybridPacing(diagHybridPacing);
+
+	// Audio countermeasures stay Off (user judgement 2026-12-20:
+	// no lag feel first, occasional OP cuts acceptable).
+	setDiagPitchStretch(false);
+	setDiagDynamicRate(false);
+	setDiagAudioBufferMultiplier(1);
+}
+
 void SaturnSystem::loadContent(IO &io, EmuSystemCreateParams, OnLoadProgressDelegate)
 {
+	applyModeSettings(); // diag39: session/global options already loaded; apply before execution
 	bool isArchive = EmuApp::hasArchiveExtension(contentFileName());
 	auto unloadCD = scopeGuard([&]() { clearCDInterfaces(CDInterfaces); });
 	if(isArchive)
@@ -241,6 +317,12 @@ void SaturnSystem::loadContent(IO &io, EmuSystemCreateParams, OnLoadProgressDele
 		ArchiveVFS archVFS{std::move(cdImgFile)};
 		for(auto &fn : filenames)
 		{
+			// diag48: image_memcache must stay true for a custom VFS
+			// (CDInterface::Open rejects archive loading otherwise, which
+			// broke zip launching in diag40-47). This does not double-copy:
+			// ArchiveVFS returns a MemoryStream and Mednafen's
+			// MemoryStream(Stream*) constructor steals its buffer via
+			// dynamic_cast instead of copying, so peak stays 1x image size.
 			CDInterfaces.emplace_back(CDInterface::Open(&archVFS, std::move(fn), true, 0));
 		}
 	}
@@ -305,6 +387,21 @@ void SaturnSystem::configAudioRate(FrameRate outputFrameRate, int outputRate)
 {
 	espec.SoundRate = audioMixRate(outputRate, outputFrameRate);
 }
+
+// PERFDIAG diag14 (diagnostic-only): drawn-field parity tracking for the
+// interlace investigation. In interlaced modes each guest frame carries
+// one field; the surface holds both fields' lines, and a skipped frame
+// (espec.skip) does not update its field's lines (vdp2_render DrawLine
+// returns early). Normal pacing runs advanced-1 skip frames + 1 drawn
+// frame per callback, so with an even advanced count the drawn parity
+// locks to one field: Bob then shows a single field (alternate lines
+// missing) and Weave composites a stale other field (horizontal lines /
+// ghosting on detailed areas such as the VF2 character face). Async
+// budget pacing draws (nearly) every frame in sequence, so parity
+// alternates regularly -- which is why Bob+Async stops the flicker and
+// Weave+Async loses the residual image. Counters go to the perf log;
+// the Weave guard in MDFND_commitVideoFrame falls back to Bob extraction
+// when the drawn parity repeats (other field provably stale).
 
 void SaturnSystem::runFrame(EmuSystemTaskContext taskCtx, EmuVideo *video, EmuAudio *audio)
 {
@@ -373,7 +470,9 @@ void SaturnSystem::renderFramebuffer(EmuVideo &video)
 	espec.video = &video;
 	int32 lineWidths[2]{video.size().x};
 	espec.LineWidths = lineWidths;
+	diag14InRenderFramebuffer = true; // PERFDIAG diag14: not a drawn guest frame
 	MDFND_commitVideoFrame(&espec);
+	diag14InRenderFramebuffer = false; // PERFDIAG diag14
 }
 
 double SaturnSystem::videoAspectRatioScale() const
@@ -402,6 +501,42 @@ void MDFN_MidSync(EmulateSpecStruct *espec, const unsigned flags)
 {
 	if(!espec->audio)
 		return;
+	// PERFDIAG diag14: fade in after a production gap. First-time dynarec
+	// compilation (boot) stalls the emulation thread, the audio ring
+	// underruns to zero padding, and playback then resumes abruptly at
+	// whatever sample the guest produced next -- the boot-time pop.
+	// EmuAudio pads underruns with hard zeros and resumes at full level;
+	// ramping the first ~1024 frames after a >35ms gap (or the very first
+	// write) removes the resume edge. Normal MidSync cadence is twice per
+	// frame (~8ms), so this does not trigger in steady playback.
+	{
+		static IG::SteadyClockTimePoint diag14LastWrite{};
+		// PERFDIAG diag15: longer fade (4096 frames, ~93ms) and lower gap
+		// threshold; diag14's 1024-frame fade turned the boot pop into an
+		// audible stutter, i.e. the compile hitch gap itself remains.
+		static constexpr int diag15FadeLen = 4096;
+		static int diag14FadePos = diag15FadeLen; // >=len: no fade in progress
+		const auto now = IG::SteadyClock::now();
+		const bool gap = !diag14LastWrite.time_since_epoch().count()
+			|| now - diag14LastWrite > IG::Milliseconds{25};
+		diag14LastWrite = now;
+		if(gap && espec->SoundBufSize > 0)
+		{
+			diag14FadePos = 0;
+			diag14AudioFades++;
+		}
+		if(diag14FadePos < diag15FadeLen && espec->SoundBufSize > 0)
+		{
+			const int n = std::min<int>(espec->SoundBufSize, diag15FadeLen - diag14FadePos);
+			for(int i = 0; i < n; i++)
+			{
+				const int gain = diag14FadePos + i; // 0..len-1 of len
+				espec->SoundBuf[i * 2] = int16(espec->SoundBuf[i * 2] * gain / diag15FadeLen);
+				espec->SoundBuf[i * 2 + 1] = int16(espec->SoundBuf[i * 2 + 1] * gain / diag15FadeLen);
+			}
+			diag14FadePos += n;
+		}
+	}
 	//log.debug("{} audio frames", espec.SoundBufSize);
 	espec->audio->writeFrames(espec->SoundBuf, std::exchange(espec->SoundBufSize, 0));
 }
@@ -413,11 +548,39 @@ void MDFND_commitVideoFrame(EmulateSpecStruct *espec)
 	auto &video = *espec->video;
 	video.isOddField = false;
 	auto srcPix = sys.mSurfacePix.subView({espec->DisplayRect.x, espec->DisplayRect.y}, {width, espec->DisplayRect.h});
-	if(MDFN_IEN_SS::VDP2::InterlaceMode && sys.deinterlaceMode == EmuEx::DeinterlaceMode::Bob)
+	if(MDFN_IEN_SS::VDP2::InterlaceMode)
 	{
-		bool isOddField = espec->LineWidths[1];
-		video.isOddField = isOddField;
-		srcPix = video.takeInterlacedFields(srcPix, isOddField);
+		// PERFDIAG diag14: field parity of this drawn frame (LineWidths[1]
+		// is only written for odd-field frames; runFrame zeroes both).
+		const bool isOddField = espec->LineWidths[1];
+		bool bobExtract = sys.compatibilityMode || sys.deinterlaceMode == EmuEx::DeinterlaceMode::Bob; // diag39: Compatibility Mode forces Bob (effective only)
+		if(!diag14InRenderFramebuffer)
+		{
+			(isOddField ? diag14FieldOdd : diag14FieldEven)++;
+			if(int(isOddField) == diag14LastDrawnField)
+			{
+				diag14FieldRepeat++;
+				if(!bobExtract)
+				{
+					// Weave with a repeated parity would composite the
+					// other field from at least two guest frames ago
+					// (skipped frames never update it): show the current
+					// field alone instead of stale horizontal lines.
+					bobExtract = true;
+					diag14WeaveBob++;
+				}
+			}
+			diag14LastDrawnField = int(isOddField);
+		}
+		if(bobExtract)
+		{
+			video.isOddField = isOddField;
+			srcPix = video.takeInterlacedFields(srcPix, isOddField);
+		}
+	}
+	else if(!diag14InRenderFramebuffer)
+	{
+		diag14LastDrawnField = -1; // PERFDIAG diag14
 	}
 	video.startFrameWithFormat(espec->taskCtx, srcPix);
 }
